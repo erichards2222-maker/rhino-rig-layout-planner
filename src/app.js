@@ -105,7 +105,7 @@ const App = (() => {
   const bytes=await file.arrayBuffer(),mime=kind(new Uint8Array(bytes,0,Math.min(16,bytes.byteLength)));
   if(!mime)throw Error('Unrecognized image content.');
   const url=URL.createObjectURL(new Blob([bytes],{type:mime}));
-  try{const img=await decode(url),sha256=await Rig.hash(bytes);return await acceptImage(img,{sha256,source_file_name:file.name,newCapture:$('manualNewCapture').checked,detected_format:mime.slice(6),sourceWidth:img.naturalWidth,sourceHeight:img.naturalHeight},null,ticket);}
+  try{const img=await decode(url),sha256=await Rig.hash(bytes);return await acceptImage(img,{sha256,source_file_name:file.name,filesystemTimeNs:Number.isFinite(file.lastModified)?String(file.lastModified)+'000000':null,newCapture:$('manualNewCapture').checked,detected_format:mime.slice(6),sourceWidth:img.naturalWidth,sourceHeight:img.naturalHeight},null,ticket);}
   finally{URL.revokeObjectURL(url);}
  }
  async function action(fn){
@@ -214,7 +214,7 @@ const App = (() => {
   const ticket=++sourceEpoch,folderTicket=folderEpoch;
   const data=await api('image?id='+encodeURIComponent(id)),img=await decode(data.dataUrl);
   if(ticket!==sourceEpoch||folderTicket!==folderEpoch||stopped||automatic&&(userTouched||pending||st.img||dirty))return false;
-  const ok=await acceptImage(img,{sha256:data.sha256,detected_format:data.format,sourceWidth:data.sourceWidth||img.naturalWidth,sourceHeight:data.sourceHeight||img.naturalHeight,source_file_name:queue?.images.find(i=>i.id===id)?.name,newCapture:data.newCapture??queue?.images.find(i=>i.id===id)?.newCapture,pmlSnapshot:data.pmlSnapshot||capturePml.get(id),journalMatch:data.journalMatch||queue?.images.find(i=>i.id===id)?.journalMatch},id,ticket);
+  const ok=await acceptImage(img,{sha256:data.sha256,detected_format:data.format,sourceWidth:data.sourceWidth||img.naturalWidth,sourceHeight:data.sourceHeight||img.naturalHeight,source_file_name:queue?.images.find(i=>i.id===id)?.name,filesystemTimeNs:data.filesystemTimeNs||queue?.images.find(i=>i.id===id)?.filesystemTimeNs||null,newCapture:data.newCapture??queue?.images.find(i=>i.id===id)?.newCapture,pmlSnapshot:data.pmlSnapshot||capturePml.get(id),journalMatch:data.journalMatch||queue?.images.find(i=>i.id===id)?.journalMatch},id,ticket);
   if(ok){const value=await api('loaded',{id});if(folderTicket===folderEpoch)installQueue(value);}return ok;
  }
  $('olderImage').addEventListener('click',()=>action(()=>loadQueued(neighbor(-1))));
@@ -237,7 +237,12 @@ const App = (() => {
   }catch(e){$('recoveryStatus').textContent='Local recovery unavailable: '+e.message+'. Use Save project.';}
  }
  async function readRecovery(identity,id){
-  const key=recoveryKey(identity,id);try{let text=recoveryCache.get(key)||localStorage.getItem(key);if(bridge&&id&&!stopped){const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project)text=JSON.stringify(saved.project);}if(!text)return null;const p=Rig.parse(text);if(p.image&&p.image.sha256===identity.sha256&&p.image.width===identity.width&&p.image.height===identity.height){return p;}}catch(e){$('recoveryStatus').textContent='Recovery could not be loaded; portable projects remain available.';}return null;
+  const key=recoveryKey(identity,id);let text=recoveryCache.get(key)||null;
+  try{text=text||localStorage.getItem(key);}catch{/* A denied browser store does not block companion recovery. */}
+  if(bridge&&id&&!stopped){try{const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project)text=JSON.stringify(saved.project);}catch(e){if(!text)throw Error('Recovery could not be checked; current work retained. Retry Refresh.');}}
+  if(!text)return null;
+  const p=Rig.parse(text);if(!p.image||p.image.sha256!==identity.sha256||p.image.width!==identity.width||p.image.height!==identity.height)throw Error('Recovery image fingerprint does not match. Current work retained.');
+  return p;
  }
  Metadata.bind(mark,value=>{if(bridge&&!stopped)preferenceWrites=preferenceWrites.then(()=>api('current-pml',{value})).catch(e=>{$('recoveryStatus').textContent='Current PML was not saved by companion: '+e.message;});});
  for(const [a,b] of [['canvasOlder','olderImage'],['canvasNewer','newerImage'],['canvasLatest','loadLatest'],['canvasRefresh','refreshSource'],['canvasSave','saveProject']])$(a).addEventListener('click',()=>$(b).click());

@@ -273,6 +273,7 @@ class ScreenshotQueue:
         self.wall_clock = wall_clock
         self.started_at = wall_clock()
         self.initial_files = set()
+        self.completed_initial_versions = {}
         self.records = LocalRecords(settings.path)
         self.journal_chooser = journal_chooser or (lambda initial: choose_folder(initial, journal=True))
         self.journal = JournalIndex()
@@ -339,6 +340,7 @@ class ScreenshotQueue:
                 raise
             self.folder, self.folder_id = folder, key
             self.initial_files = self.initial_snapshot(folder)
+            self.completed_initial_versions = {}
             self.started_at = self.wall_clock()
             self.entries, self.polls = {}, {}
             self.unavailable = {}
@@ -384,8 +386,12 @@ class ScreenshotQueue:
         if saved and (saved.get('fingerprint') == list(fingerprint) or not saved.get('done')):
             return key, saved
         fresh = name not in self.initial_files and fingerprint[3] / 1e9 >= self.started_at - 1
-        # A reused name is a new capture only after its prior version completed.
-        if saved and saved.get('done') and saved.get('fingerprint') != list(fingerprint):
+        # The initial listing identifies historical *versions*, not a permanent
+        # ban on those filenames. Atomic replacement changes the inode/key, so
+        # also track completed initial versions by name within this watched folder.
+        completed = self.completed_initial_versions.get(name)
+        if ((saved and saved.get('done') and saved.get('fingerprint') != list(fingerprint)) or
+                (completed is not None and completed != fingerprint)):
             fresh = fingerprint[3] / 1e9 >= self.started_at - 1
         stamp = datetime.fromtimestamp(self.wall_clock(), timezone.utc).isoformat()
         value = self.settings.data['currentPml'] if fresh else None
@@ -531,6 +537,8 @@ class ScreenshotQueue:
                     prior['capture']['done'] = True
                     prior['capture']['fingerprint'] = list(fingerprint)
                     self.records.write('captures', prior['captureKey'], prior['capture'])
+                    if path.name in self.initial_files:
+                        self.completed_initial_versions[path.name] = fingerprint
                     del image
                 except OSError as error:
                     self.entries = {k: v for k, v in self.entries.items() if v['name'] != path.name}
@@ -561,7 +569,7 @@ class ScreenshotQueue:
             images = []
             order = lambda x: ((timestamp_seconds(x.get('captureTime')) or x['mtimeNs'] / 1e9), x['name'].casefold(), x['name'], x['id'])
             for record in sorted(self.entries.values(), key=order):
-                images.append({**{k: v for k, v in record.items() if k not in ('fingerprint', '_capture')}, 'loaded': record['id'] in history})
+                images.append({**{k: v for k, v in record.items() if k not in ('fingerprint', '_capture')}, 'filesystemTimeNs': str(record['mtimeNs']), 'loaded': record['id'] in history})
             files = images[:]
             included = {record['name'] for record in images}
             for name, item in self.polls.items():
@@ -604,7 +612,7 @@ class ScreenshotQueue:
                 self.entries.pop(image_id, None)
                 self.polls.pop(path.name, None)
                 raise ImageRefusal('Screenshot content changed. Refresh before loading it.')
-            return {**{k: v for k, v in record.items() if k not in ('fingerprint', '_capture')}, 'dataUrl': data.decode('ascii')}
+            return {**{k: v for k, v in record.items() if k not in ('fingerprint', '_capture')}, 'filesystemTimeNs': str(record['mtimeNs']), 'dataUrl': data.decode('ascii')}
 
     def validated(self, body):
         with self.lock:

@@ -228,6 +228,44 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertFalse(item['newCapture'])
         self.assertIsNone(item['pmlSnapshot']['value'])
 
+    def test_atomic_replacement_of_completed_initial_filename_snapshots_original_pml(self):
+        original = self.add('Screenshot_0001.bmp', seconds=SECONDS - 60)
+        self.queue = self.make_queue()  # The name belongs to the historical initial listing.
+        first = self.settle()['Screenshot_0001.bmp']
+        self.assertFalse(first['newCapture'])
+        self.queue.save_current_pml('4')
+        self.wall += 60
+        replacement = self.add('replacement.bmp', variant=1)
+        self.assertNotEqual(original.stat().st_ino, replacement.stat().st_ino)
+        os.replace(replacement, original)
+        self.queue.scan()  # The replacement inherits this first-seen PML, not the later one.
+        self.queue.save_current_pml('7')
+        (self.journals / 'Journal.synthetic.01.log').write_bytes(
+            line(event(stamp='2026-01-02T12:31:00Z')))
+        current = self.settle()['Screenshot_0001.bmp']
+        self.assertNotEqual(current['id'], first['id'])
+        self.assertEqual(current['journalMatch']['status'], 'Matched')
+        self.assertTrue(current['newCapture'])
+        self.assertEqual(current['pmlSnapshot']['value'], '4')
+        self.assertEqual(self.queue.state()['currentPml'], '7')
+        self.assertEqual(current['filesystemTimeNs'], str(int(self.wall * 1e9)))
+        self.assertEqual(self.queue.image(current['id'])['filesystemTimeNs'], current['filesystemTimeNs'])
+
+    def test_old_copy_replacing_completed_filename_still_requires_new_capture_event(self):
+        original = self.add('Screenshot_0001.bmp', seconds=SECONDS - 60)
+        self.queue = self.make_queue()
+        self.settle()
+        self.queue.save_current_pml('4')
+        self.wall += 60
+        replacement = self.add('replacement.bmp', variant=1)
+        os.replace(replacement, original)
+        (self.journals / 'Journal.synthetic.01.log').write_bytes(
+            line(event(stamp='2025-01-02T12:30:00Z')))
+        current = self.settle()['Screenshot_0001.bmp']
+        self.assertEqual(current['journalMatch']['status'], 'Needs review')
+        self.assertFalse(current['newCapture'])
+        self.assertIsNone(current['pmlSnapshot']['value'])
+
     def test_renamed_known_content_survives_restart_with_its_capture_time(self):
         path = self.add('Screenshot_0001.bmp')
         (self.journals / 'Journal.synthetic.01.log').write_bytes(line(event()))

@@ -7,6 +7,14 @@ test('saved capture association survives unavailable journals and conflicting pr
  a.Metadata.journal({status:'No journal match',reason:'Source not available on this machine',event:null,candidates:[]});assert.deepEqual(clone(a.Metadata.snapshot().journalMatch),original);assert.equal(a.Deposit.values(a.Metadata.snapshot()).system,'Synthetic System');assert.match(a.el('journalStatus').textContent,/Needs review/);
  const other=match('Other synthetic body');other.event.id='different-event';a.Metadata.journal(other);assert.deepEqual(clone(a.Metadata.snapshot().journalMatch),original);assert.equal(a.Metadata.snapshot().journalReview.event.id,'different-event');a.Metadata.journal(match());assert.equal(a.Metadata.snapshot().journalReview,null);
 });
+test('filesystem timestamp remains exact and distinct from journal capture time in portable records',async t=>{
+ const a=load();t.after(()=>a.close());await a.App.acceptImage(image(),{...meta(),source_file_name:'synthetic.png',filesystemTimeNs:'1790000000123456789',journalMatch:match()});const project=JSON.parse(await a.App.projectText());assert.equal(project.record.imageSource.filesystemTimeNs,'1790000000123456789');assert.equal(project.metadata.imageSource.filesystemTimeNs,'1790000000123456789');assert.equal(project.metadata.captureTime,'2026-01-01T12:00:00Z');assert.equal(a.exportSnapshot().metadata.imageSource.fileName,'synthetic.png');
+});
+test('denied browser storage does not block companion recovery and unavailable recovery fails safely',async t=>{
+ const original=load();t.after(()=>original.close());await original.App.acceptImage(image(),meta());const project=JSON.parse(await original.App.projectText());let unavailable=false;
+ const network=async url=>{if(url.startsWith('/api/recovery?')){if(unavailable)throw Error('Synthetic unavailable recovery');return{ok:true,json:async()=>({project})};}return{ok:true,json:async()=>({folder:'synthetic',images:[],folderAvailable:true})};};
+ const a=load({network,storageDenied:true});t.after(()=>a.close());const restored=await a.App.readRecovery(project.image,'a'.repeat(64));assert.equal(restored.record.id,project.record.id);unavailable=true;await assert.rejects(a.App.readRecovery(project.image,'a'.repeat(64)),/current work retained/i);assert.equal(a.App.identity,null);
+});
 test('delayed qualified capture uses original PML snapshot while manual clear blocks later assignment',async t=>{
  const a=load();t.after(()=>a.close());a.Metadata.setDefault('4');await a.App.acceptImage(image(),{...meta(),newCapture:false},'synthetic-queue-image');a.Metadata.setDefault('7');a.Metadata.journal(match(),{value:'4'},true);assert.equal(a.Metadata.snapshot().pml,'4');assert.equal(a.Metadata.currentPml,'7');
  a.el('savedPml').value='';await a.el('savedPml').fire('input');a.Metadata.journal(match(),{value:'4'},true);assert.equal(a.Metadata.snapshot().pml,null);assert.equal(a.Metadata.snapshot().pmlProvenance,'user-entered');
