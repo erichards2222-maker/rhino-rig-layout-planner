@@ -36,7 +36,7 @@ function companion(){
 }
 async function connected(t,options={}){
  const c=companion(),a=load({...options,network:c.network});t.after(()=>a.close());await wait(()=>c.calls>=2);
- const id='a'.repeat(64);await a.App.acceptImage(image(),meta(),id);c.posts.length=0;return {a,c,id};
+ const id='a'.repeat(64);await a.App.acceptImage(image(),meta(),id);a.Detection.cancel();c.posts.length=0;return {a,c,id};
 }
 
 test('normal autosave timers retain PML9 when the earlier PML4 receipt finishes last',async t=>{
@@ -149,7 +149,7 @@ test('restart retries newer browser recovery after a companion write failed',asy
  assert.equal(b.Metadata.snapshot().pml,'9');assert.equal(b.Metadata.currentPml,'7');assert.equal(c.records.get(id).record.pml,'4');
  assert.ok(JSON.parse(storage.get(key(id))).recoveryOrder>c.records.get(id).recoveryOrder);
  assert.match(b.el('recoveryStatus').textContent,/Browser recovery saved; companion recovery unavailable/);
- c.onPost=null;assert.equal(await b.App.recover(),true);assert.equal(c.records.get(id).record.pml,'9');
+ c.onPost=null;b.Detection.cancel();assert.equal(await b.App.recover(),true);assert.equal(c.records.get(id).record.pml,'9');
  assert.equal(JSON.parse(storage.get(key(id))).recoveryOrder,c.records.get(id).recoveryOrder);
 });
 

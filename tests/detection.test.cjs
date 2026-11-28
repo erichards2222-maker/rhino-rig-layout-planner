@@ -70,7 +70,7 @@ test('saved sampling and overlay settings validate with explicit bounds',()=>{
 const {load,image,meta}=require('./rig_harness.cjs');
 test('sample edits are undoable and remain independent of existing exclusions',async()=>{
  const a=load();try{
-  await a.App.acceptImage(image(),meta());a.Editor.addCircle({x:60,y:50},4);
+  await a.App.acceptImage(image(),meta());await a.el('auto').click();a.Editor.addCircle({x:60,y:50},4);
   await a.el('sampleDeposit').click();await a.el('imageCanvas').click(20,20);
   assert.equal(a.Detection.snapshot().depositSamples.length,1);assert.equal(a.st.exclusions.length,1);
   a.Editor.undo();assert.equal(a.Detection.snapshot().depositSamples.length,0);assert.equal(a.st.exclusions.length,1);
@@ -79,7 +79,7 @@ test('sample edits are undoable and remain independent of existing exclusions',a
 });
 test('painting and Undo preserve exclusions, and a canceled stroke restores the original base',async()=>{
  const a=load();try{
-  await a.App.acceptImage(image(),meta());a.Editor.addCircle({x:60,y:50},4);const before=a.st.baseMask.slice();
+  await a.App.acceptImage(image(),meta());await a.el('auto').click();a.Editor.addCircle({x:60,y:50},4);const before=a.st.baseMask.slice();
   a.Detection.beginPaint(0);await a.el('imageCanvas').fire('pointerdown',{clientX:20,clientY:20,pointerId:3,button:0});
   await a.el('imageCanvas').fire('pointermove',{clientX:50,clientY:20,pointerId:3});await a.el('imageCanvas').fire('pointerup',{clientX:50,clientY:20,pointerId:3});
   assert.equal(a.st.baseMask[20*120+35],0);assert.equal(a.st.mask[50*120+60],0);a.Editor.undo();assert.deepEqual(a.st.baseMask,before);
@@ -89,7 +89,7 @@ test('painting and Undo preserve exclusions, and a canceled stroke restores the 
 test('outline selection remains a preview until Apply and re-filling keeps exclusions',async()=>{
  const a=load();try{
   const w=120,h=100,pixels=raster(w,h),ringMask=new Uint8Array(w*h);ring(ringMask,w,10,10,95,75);for(let i=0;i<ringMask.length;i++)if(ringMask[i])pixels.set([220,70,225,255],i*4);
-  await a.App.acceptImage({naturalWidth:w,naturalHeight:h,__pixels:pixels},meta());a.Editor.addCircle({x:60,y:50},6);const original=a.st.baseMask?.slice();
+  await a.App.acceptImage({naturalWidth:w,naturalHeight:h,__pixels:pixels},meta());a.Editor.addCircle({x:60,y:50},6);const original=a.st.baseMask?.slice()||null;
   assert.equal(a.el('detectOutline').disabled,false);assert.equal(a.el('applyDetection').disabled,true);
   a.Detection.run('outline');assert.equal(a.el('cancelDetection').disabled,false);await a.el('imageCanvas').click(30,30);assert.equal(a.Detection.hasDraft(),true);assert.deepEqual(a.st.baseMask,original);assert.equal(a.el('applyDetection').disabled,false);
   await assert.rejects(a.App.projectText(),/Finish or cancel/);assert.equal(a.Detection.accept(),true);assert.equal(a.st.baseMask[30*w+30],1);assert.equal(a.st.mask[50*w+60],0);assert.equal(a.st.exclusions.length,1);

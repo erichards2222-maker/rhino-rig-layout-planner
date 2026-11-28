@@ -62,11 +62,13 @@ function image(w=120,h=100){const data=new Uint8ClampedArray(w*h*4);for(let i=0;
 const meta=(hash='a')=>({sha256:hash.repeat(64),sourceWidth:120,sourceHeight:100,detected_format:'png'});
 async function prepare(api){
   await api.App.acceptImage(image(),meta());
+  // Geometry fixtures deliberately use the advanced solid-color mask.
+  await api.el('auto').click();
   api.Rig.setSettings({...clone(api.Rig.defaults),referenceMeters:20,spacingMeters:30,marginMeters:20,fine:false});
   await api.el('calibrate').click();await api.el('imageCanvas').click(30,30);await api.el('imageCanvas').click(50,30);
   api.makePlan();await wait(()=>!!api.st.result);
 }
-async function discard(api,promise){await wait(()=>api.el('unsavedDialog').open);await api.el('discardAndContinue').click();return promise;}
+async function discard(api,promise){if(!api.App.dirty)return promise;await wait(()=>api.el('unsavedDialog').open);await api.el('discardAndContinue').click();return promise;}
 
 
 module.exports={load,clone,wait,image,meta,prepare,discard};

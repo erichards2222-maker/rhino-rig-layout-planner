@@ -49,6 +49,7 @@
     "src/journal_capture.py",
     "tests/deposit_metadata.test.cjs",
     "tests/detection.test.cjs",
+    "tests/default_detection.test.cjs",
     "tests/test_journal_capture.py",
     "CANDIDATE_NOTES.md",
     "src/export_names.js",

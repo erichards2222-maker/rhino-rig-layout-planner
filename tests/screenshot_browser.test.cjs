@@ -49,7 +49,7 @@ test('empty clean startup waits then opens first ready file, but manual selectio
 
 test('edited analysis and Cancel preserve identity, notes, geometry and scenario during chronological navigation',async t=>{
  const s=server([item('a',1),item('b',2)]),a=load({network:s.network});t.after(()=>a.close());await wait(()=>a.App.currentId==='b'.repeat(64));
- a.el('analysisNotes').value='Synthetic unsaved note';await a.el('analysisNotes').fire('input');
+ a.Detection.cancel();a.el('analysisNotes').value='Synthetic unsaved note';await a.el('analysisNotes').fire('input');
  const before=await a.App.projectText(),request=a.App.loadQueued('a'.repeat(64));
  await wait(()=>a.el('unsavedDialog').open);await a.el('cancelReplace').click();assert.equal(await request,false);
  assert.equal(a.App.currentId,'b'.repeat(64));assert.equal(await a.App.projectText(),before);assert.equal(a.App.dirty,true);

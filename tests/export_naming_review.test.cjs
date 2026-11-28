@@ -3,6 +3,8 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
 const {load,clone,image,meta,prepare,discard,wait}=require('./rig_harness.cjs');
+// These metadata/export checks explicitly dismiss the fresh detection preview.
+async function openMetadataImage(api,...args){const accepted=await api.App.acceptImage(...args);if(accepted&&api.Detection.hasDraft())api.Detection.cancel();return accepted;}
 const source=fs.readFileSync(path.join(__dirname,'../src/export_names.js'),'utf8');
 
 function naming(options={}){
@@ -92,7 +94,7 @@ test('missing-field placeholders remain literal when other descriptive component
 });
 
 test('uncalculated is the primary UI/footer label and valid zero remains numerical',async t=>{
- const a=load();t.after(()=>a.close());await a.App.acceptImage(image(),meta());a.renderSelection();assert.equal(a.el('primaryCount').textContent,'Layout not calculated');assert.match(a.footerLines(a.exportSnapshot())[0],/^Layout not calculated/);assert.doesNotMatch(a.footerLines(a.exportSnapshot())[0],/0 candidate/);assert.equal(a.exportSnapshot().candidateCount,null);
+ const a=load();t.after(()=>a.close());await openMetadataImage(a,image(),meta());a.renderSelection();assert.equal(a.el('primaryCount').textContent,'Layout not calculated');assert.match(a.footerLines(a.exportSnapshot())[0],/^Layout not calculated/);assert.doesNotMatch(a.footerLines(a.exportSnapshot())[0],/0 candidate/);assert.equal(a.exportSnapshot().candidateCount,null);
  const b=load();t.after(()=>b.close());await prepare(b);b.st.result.edge.points=[];b.st.scenario='edge';b.renderSelection();assert.equal(String(b.el('primaryCount').textContent),'0');assert.match(b.footerLines(b.exportSnapshot())[0],/0 candidate centers/);assert.equal(b.exportSnapshot().candidateCount,0);
  b.resetResults();assert.equal(b.el('primaryCount').textContent,'Layout not calculated');assert.equal(b.exportSnapshot().candidateCount,null);
 });
@@ -105,13 +107,13 @@ test('program project, layout and CSV share names, saved image PML and full-prec
 });
 
 test('revisiting an older image exports its saved PML after Current PML changes',async t=>{
- const a=load();t.after(()=>a.close());a.Metadata.setDefault('4');await a.App.acceptImage(image(),{...meta('a'),newCapture:true});const id=a.Metadata.snapshot().id;await a.App.recover();a.Metadata.setDefault('9');await discard(a,a.App.acceptImage(image(),{...meta('b'),newCapture:true}));await discard(a,a.App.acceptImage(image(),meta('a')));assert.equal(a.Metadata.snapshot().id,id);await a.el('saveJson').click();assert.match(a.exports.at(-1).name,/__PML-4__/);assert.equal(JSON.parse(await a.exports.at(-1).blob.text()).record.pml,'4');assert.equal(a.Metadata.currentPml,'9');
+ const a=load();t.after(()=>a.close());a.Metadata.setDefault('4');await openMetadataImage(a,image(),{...meta('a'),newCapture:true});const id=a.Metadata.snapshot().id;await a.App.recover();a.Metadata.setDefault('9');await discard(a,openMetadataImage(a,image(),{...meta('b'),newCapture:true}));await discard(a,openMetadataImage(a,image(),meta('a')));assert.equal(a.Metadata.snapshot().id,id);await a.el('saveJson').click();assert.match(a.exports.at(-1).name,/__PML-4__/);assert.equal(JSON.parse(await a.exports.at(-1).blob.text()).record.pml,'4');assert.equal(a.Metadata.currentPml,'9');
 });
 
 test('pending PNG keeps its frozen footer, filename and selected count through metadata edits',async t=>{
  const a=load();t.after(()=>a.close());await prepare(a);applyContext(a);const before=clone(a.exportSnapshot()),canvases=[],create=a.context.document.createElement;let release;
  a.context.document.createElement=tag=>{const e=create(tag);if(tag==='canvas')canvases.push(e);return e;};a.context.cleanPng=async blob=>{await new Promise(resolve=>{release=resolve;});return blob;};await a.el('savePng').click();await wait(()=>!!release);
- a.el('savedPml').value='9';await a.el('savedPml').fire('input');a.el('capture-system').value='Later Synthetic System';await a.el('applyCaptureCorrection').click();await a.el('toggleMargin').click();a.Metadata.setDefault('88');await discard(a,a.App.acceptImage(image(),meta('b')));assert.equal(a.App.identity.sha256,'b'.repeat(64));release();await wait(()=>a.exports.length===1);
+ a.el('savedPml').value='9';await a.el('savedPml').fire('input');a.el('capture-system').value='Later Synthetic System';await a.el('applyCaptureCorrection').click();await a.el('toggleMargin').click();a.Metadata.setDefault('88');await discard(a,openMetadataImage(a,image(),meta('b')));assert.equal(a.App.identity.sha256,'b'.repeat(64));release();await wait(()=>a.exports.length===1);
  assert.match(a.exports[0].name,/^Synthetic_System__A_5__PML-4__Monazite__/);assert.ok(a.exports[0].name.includes('__PlannedRigs-'+before.candidateCount+'__'));const labels=canvases.flatMap(c=>c.getContext().ops).filter(x=>x[0]==='fillText').map(x=>x[1]).join('\n');assert.ok(labels.includes('PML: 4'));assert.ok(labels.includes('12.34567890123'));assert.equal(labels.includes('Later Synthetic System'),false);assert.equal(a.Metadata.currentPml,'88');
 });
 
@@ -125,11 +127,11 @@ test('print title and rendered report keep the button-captured record until afte
 });
 
 test('ordinary browser print also receives an automatic title and repeated print names do not conflict',async t=>{
- const a=load();t.after(()=>a.close());await a.App.acceptImage(image(),meta());a.context.document.title='Planner';await a.fireWindow('beforeprint');const first=a.context.document.title;assert.match(first,/__PML-Unrecorded__Commodity-Unrecorded__PlannedRigs-NotCalculated__Position-Unavailable__/);assert.match(first,/_print$/);assert.equal(a.el('printReport').children.length,1);await a.fireWindow('afterprint');assert.equal(a.context.document.title,'Planner');await a.fireWindow('beforeprint');assert.notEqual(a.context.document.title,first);await a.fireWindow('afterprint');
+ const a=load();t.after(()=>a.close());await openMetadataImage(a,image(),meta());a.context.document.title='Planner';await a.fireWindow('beforeprint');const first=a.context.document.title;assert.match(first,/__PML-Unrecorded__Commodity-Unrecorded__PlannedRigs-NotCalculated__Position-Unavailable__/);assert.match(first,/_print$/);assert.equal(a.el('printReport').children.length,1);await a.fireWindow('afterprint');assert.equal(a.context.document.title,'Planner');await a.fireWindow('beforeprint');assert.notEqual(a.context.document.title,first);await a.fireWindow('afterprint');
 });
 
 test('uncalculated export footers retain the captured reference when settings change later',async t=>{
- const a=load();t.after(()=>a.close());await a.App.acceptImage(image(),meta());a.el('referenceMeters').value='12.24';const snapshot=a.exportSnapshot();a.el('referenceMeters').value='99';assert.match(a.footerLines(snapshot).join('\n'),/provisional reference 12\.24 m/);assert.doesNotMatch(a.footerLines(snapshot).join('\n'),/reference 99/);
+ const a=load();t.after(()=>a.close());await openMetadataImage(a,image(),meta());a.el('referenceMeters').value='12.24';const snapshot=a.exportSnapshot();a.el('referenceMeters').value='99';assert.match(a.footerLines(snapshot).join('\n'),/provisional reference 12\.24 m/);assert.doesNotMatch(a.footerLines(snapshot).join('\n'),/reference 99/);
 });
 
 

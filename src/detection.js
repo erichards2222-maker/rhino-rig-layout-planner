@@ -107,17 +107,17 @@ const Detection = (() => {
  function pixels(){return st.base.getContext('2d',{willReadFrequently:true}).getImageData(0,0,st.w,st.h).data;}
  function notice(text){if($('detectionPreviewStatus'))$('detectionPreviewStatus').textContent=text;}
  function cancel(){
-  const active=hasDraft()||['paint-add','paint-remove','sample-deposit','sample-background','detection-region','boundary-vertices'].includes(st.mode),before=stroke?.before;stroke=null;preview=null;boundary=null;if(before)Editor.restore(before);if(active)st.mode='idle';notice('No detection preview pending.');draw();updateButtons();
+  const active=hasDraft()||['paint-add','paint-remove','sample-deposit','sample-background','detection-region','boundary-vertices'].includes(st.mode),before=stroke?.before;stroke=null;preview=null;boundary=null;if(before)Editor.restore(before);if(active)st.mode='idle';notice(st.mask?'Accepted boundary retained. No detection preview pending.':'No accepted boundary. Detect an outline and select its interior, or draw a boundary.');draw();updateButtons();
  }
  function run(mode){
   if(!st.base||locked)return;cancel();Editor.cancel();const raw=classify(pixels(),st.w,st.h,state,Number($('threshold').value),mode==='outline');
   const repair=mode==='outline'?repairGaps(raw,st.w,st.h,state.gapRepair):{mask:raw,added:new Uint8Array(raw.length)};
   preview={kind:mode,raw,barrier:repair.mask,added:repair.added,mask:null};st.mode='detection-region';
-  notice(mode==='outline'?'Preview: purple perimeter; amber pixels are proposed small-gap repairs. Click inside the intended enclosed region. Apply accepts the green fill.':'Preview: sampled-color pixels. Click the intended connected region, then Apply.');draw();
+  notice(mode==='outline'?'Preview: purple perimeter; amber pixels are proposed small-gap repairs. Click inside the intended enclosed region. Then inspect the green preview and click Accept preview. Nothing is accepted yet.':'Preview: sampled-color pixels. Click the intended connected region, then Accept preview.');status('Detection preview pending. Select the deposit interior, inspect the fill, then Accept preview.','warn');draw();updateButtons();
  }
  function accept(){
   if(!preview?.mask){status('Select a filled preview region before applying.','warn');return false;}
-  Editor.checkpoint();st.baseMask=preview.mask.slice();st.legacyMask=false;st.poly=boundary?copy(boundary.vertices):[];preview=null;boundary=null;st.mode='idle';Editor.rebuild();notice('Boundary accepted. Exclusions retained.');status('Boundary accepted. Inspect and calibrate this image before calculating.');return true;
+  Editor.checkpoint();st.baseMask=preview.mask.slice();st.legacyMask=false;st.poly=boundary?copy(boundary.vertices):[];preview=null;boundary=null;st.mode='idle';Editor.rebuild();notice('ACCEPTED: filled boundary. Exclusions retained.');status('Boundary accepted. Inspect and calibrate this image before calculating.');return true;
  }
  function startMode(mode){if(!st.img||locked)return;cancel();Editor.cancel();st.mode=mode;status(mode==='sample-deposit'?'Click a deposit-color patch. Add samples under different lighting.':'Click a background-color patch to exclude it from detection.');controls();}
  function sample(p,background=false){
@@ -137,7 +137,7 @@ const Detection = (() => {
    if(vertices.length>512)throw Error('This boundary has over 512 vertices. Use paint correction or draw a simpler boundary.');Editor.validatePolygon(vertices);
    const original=polygonMask(vertices),base=st.baseMask.slice(),holes=new Uint8Array(base.length);for(let i=0;i<base.length;i++)holes[i]=original[i]&&!base[i]?1:0;
    boundary={vertices,original,base,holes,drag:null};preview={kind:'boundary',mask:base.slice(),added:new Uint8Array(base.length)};st.mode='boundary-vertices';
-   notice('Drag boundary handles, then Apply or Cancel. Largest outer region selected; other regions, existing holes and exclusions stay intact. Raster tracing is simplified by at most 1 pixel.');draw();
+   notice('Drag boundary handles, then Apply or Cancel. Largest outer region selected; other regions, existing holes and exclusions stay intact. Raster tracing is simplified by at most 1 pixel.');draw();updateButtons();
   }catch(e){status(e.message,'warn');}
  }
  function updateBoundary(){
@@ -146,7 +146,7 @@ const Detection = (() => {
  function click(e){
   if(!st.img||locked)return;if(ignoreClick){ignoreClick=false;return;}const p=getXY(e);try{
    if(st.mode==='sample-deposit'||st.mode==='sample-background')sample(p,st.mode==='sample-background');
-   else if(st.mode==='detection-region'&&preview){preview.mask=null;const index=Math.floor(p.y)*st.w+Math.floor(p.x);preview.mask=preview.kind==='outline'?fillRegion(preview.barrier,st.w,st.h,index):component(preview.barrier,st.w,st.h,index)?.mask||null;if(!preview.mask)throw Error('That pixel is not in the sampled-color region. Select a colored region or adjust the samples.');notice('Green candidate fill selected. Inspect it, then Apply; existing exclusions will be retained.');draw();}
+   else if(st.mode==='detection-region'&&preview){preview.mask=null;const index=Math.floor(p.y)*st.w+Math.floor(p.x);preview.mask=preview.kind==='outline'?fillRegion(preview.barrier,st.w,st.h,index):component(preview.barrier,st.w,st.h,index)?.mask||null;if(!preview.mask)throw Error('That pixel is not in the sampled-color region. Select a colored region or adjust the samples.');notice('PREVIEW ONLY: green fill selected. Inspect it, then Accept preview; existing exclusions will be retained.');draw();}
   }catch(error){notice(error.message);status(error.message,'warn');draw();}
  }
  function down(e){
@@ -198,7 +198,8 @@ const Detection = (() => {
   for(const name of ['begin','cancel','undo','redo','resetBoundary','resetAnalysis']){
    const original=Editor[name];Editor[name]=(...args)=>{if(hasDraft()){cancel();if(['undo','redo'].includes(name))return;}const result=original(...args);if(name==='resetAnalysis')reset();return result;};
   }
-  const oldDetect=detectPurple;detectPurple=(...args)=>{if(hasDraft())cancel();return oldDetect(...args);};
+  const oldDetect=detectPurple;detectPurple=(...args)=>{if(hasDraft())cancel();Editor.cancel();return oldDetect(...args);};
+  rigDetectionPending=hasDraft;rigReplacementPreview=()=>!!preview;
   const oldButtons=updateButtons;updateButtons=()=>{oldButtons();controls();};
   const prior=rigImageInstalled;rigImageInstalled=()=>{prior();reset();};rigEditorCapture=snapshot;rigEditorRestore=value=>apply(value||defaults);rigDrawOverlay=overlay;sync();
  }

@@ -36,7 +36,7 @@ const App = (() => {
  function freeze(value){if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;}
  function nextRecoveryOrder(){const next=Math.max(Date.now(),recoveryClock+1);if(!Number.isSafeInteger(next))throw Error('Recovery snapshot order cannot advance safely. Current work is retained.');recoveryClock=next;return next;}
  function captureProject(){
-  if(st.draft.length||Detection.hasDraft()||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
+  if(pendingGeometry())throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
   syncPendingSettings();
   const rig=pending?JSON.parse(JSON.stringify(pending.rig)):Rig.snapshot();
   const image=Deposit.clone(pending?pending.image:imageIdentity),notes=$('analysisNotes').value,record=Deposit.clone(pending?pending.record:Metadata.snapshot()),detection=Deposit.clone(pending?pending.detection:Detection.snapshot()),result=st.result?Deposit.clone(st.result):null,savedCalculation=pending?Deposit.clone(pending.calculation):null,wasPending=!!pending;
@@ -113,9 +113,12 @@ const App = (() => {
   installImage(img,{...meta,workingWidth:dim.width,workingHeight:dim.height});
   imageIdentity=identity;currentId=id;currentItem=queue?.images.find(i=>i.id===id)||null;$('zoom').value='100';canvas.style.width='100%';
   if(!restoring){$('analysisNotes').value='';Metadata.accept({...meta,captureQueueId:id});}suppress=false;
-  if(restoring)await restore();else{clean();detectPurple(null);status(st.mask?'Purple region detected. Inspect the mask and calibrate this image before calculating.':'No reliable purple region found. Choose a region or draw a manual boundary.','warn');}
+  if(restoring)await restore();else clean();
   if(restoring&&meta.journalMatch)Metadata.journal(meta.journalMatch,meta.pmlSnapshot,meta.newCapture);
-  await recover();return true;
+  // Freeze baseline identity/metadata before preview makes the session unsavable.
+  const baseline=recover();
+  if(!st.mask)Detection.run('outline');
+  await baseline;return true;
  }
  async function manualFile(file){
   if(!file)return false;if(file.size>80*1024*1024)throw Error('Manual image exceeds 80 MB. Use the Windows launcher for large BMP conversion.');
@@ -249,7 +252,7 @@ const App = (() => {
  function currentRecovery(capture){return imageIdentity&&capture.key===recoveryKey(imageIdentity,currentId);}
  async function recover(capture=null){
   if(!capture){
-   if(suppress||pending||!imageIdentity||Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)return;
+   if(suppress||pending||!imageIdentity||pendingGeometry())return;
    try{capture=captureProject();}catch(e){$('recoveryStatus').textContent='Local recovery unavailable: '+e.message+'. Use Save project.';return false;}
   }
   if(!projectCaptures.has(capture))throw Error('Recovery requires its original captured snapshot.');
