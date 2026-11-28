@@ -105,7 +105,7 @@ test('missing older selection defaults to edge; explicit legacy extraction retai
   const b=load();t.after(()=>b.close());await b.App.openText(original,true);
   await assert.rejects(b.App.projectText(),/Reconnect/);
   await b.App.acceptImage(image(),meta());const clean=JSON.parse(await b.App.projectText());
-  assert.equal(clean.rig.selected,'edge');assert.equal(clean.schema,'rig-layout-project');assert.deepEqual(Object.keys(clean),['schema','version','image','rig','notes','calculation']);
+  assert.equal(clean.rig.selected,'edge');assert.equal(clean.schema,'rig-layout-project');assert.deepEqual(Object.keys(clean),['schema','version','image','rig','notes','calculation','record','metadata','detection']);
   assert.equal(original.includes('EXAMPLE_UNUSED_NOTE'),true);
 });
 

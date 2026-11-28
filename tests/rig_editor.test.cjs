@@ -6,7 +6,7 @@ function load(){
  const el=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};
  const document={getElementById:el,createElement:element};
  const sandbox={document,crypto:webcrypto,TextEncoder,Uint8Array,Uint8ClampedArray,Blob,setTimeout,clearTimeout,window:{print(){}},btoa:s=>Buffer.from(s,'binary').toString('base64'),atob:s=>Buffer.from(s,'base64').toString('binary')};
- const source=['rig.js','rig_session.js'].map(f=>fs.readFileSync(path.join(__dirname,'../src',f),'utf8')).join('\n');
+ const source=['rig.js','rig_session.js','detection.js','deposit_metadata.js'].map(f=>fs.readFileSync(path.join(__dirname,'../src',f),'utf8')).join('\n');
  const a=vm.runInNewContext(source+'\n;({Editor,Rig,st,insetCheck,layoutSolver,metersPerPixel,resetResults,exportSnapshot,candidateCsv})',sandbox);
  a.Rig.setSettings({...JSON.parse(JSON.stringify(a.Rig.defaults)),referenceMeters:10,spacingMeters:30,marginMeters:1,fine:false});
  Object.assign(a.st,{w:100,h:100,img:{},base:null,baseMask:new Uint8Array(10000).fill(1),mask:new Uint8Array(10000).fill(1),bbox:{minx:0,miny:0,maxx:99,maxy:99},cal:[{x:0,y:0},{x:10,y:0}]});
@@ -89,7 +89,7 @@ test('v1 migration never reconstructs erased pixels and re-detection establishes
  const old={width:100,height:100,settings:clone(a.Rig.defaults),mask:a.Rig.pack(oldMask),cal:[],poly:[],exclusions:[{x:40.5,y:40.5,radius:.2}],selected:'safe'};
  const image={sha256:'a'.repeat(64),width:100,height:100,workingWidth:100,workingHeight:100};
  const raw=JSON.stringify({schema:'rig-layout-project',version:1,image,rig:old,notes:'',calculation:null}),parsed=a.Rig.parse(raw);
- assert.equal(parsed.version,2);assert.equal(parsed.rig.legacyMask,true);a.Rig.apply(parsed.rig);a.Editor.clearExclusions();assert.equal(a.st.mask[40*100+40],0);
+ assert.equal(parsed.version,3);assert.equal(parsed.rig.legacyMask,true);a.Rig.apply(parsed.rig);a.Editor.clearExclusions();assert.equal(a.st.mask[40*100+40],0);
  a.Editor.boundary(rect(0,0,100,100));assert.equal(a.st.legacyMask,false);assert.equal(a.st.mask[40*100+40],1);assert.equal(JSON.parse(raw).version,1);
 });
 test('calibration changes retain pixel geometry; selected radius is separate from next-circle preference',()=>{

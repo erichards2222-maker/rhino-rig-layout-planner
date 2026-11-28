@@ -583,6 +583,43 @@ class HTTPTests(unittest.TestCase):
                                       {'X-Rig-Token': 'wrong'})[0], 403)
         self.assertEqual(self.queue.settings.path.read_bytes(), before)
 
+    def test_current_pml_and_per_image_recovery_survive_companion_origin_change(self):
+        code, response = self.request('/api/current-pml', 'POST', {'value': '4'})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(response)['currentPml'], '4')
+        identity = 'a' * 64
+        project = {'schema': 'rig-layout-project', 'version': 3,
+                   'image': {'sha256': identity}, 'rig': {}, 'metadata': {'pml': '4'}}
+        self.assertEqual(self.request('/api/recovery', 'POST', {'id': identity, 'project': project})[0], 200)
+        self.assertEqual(self.request('/api/current-pml', 'POST', {'value': '7'})[0], 200)
+        code, response = self.request('/api/recovery?id=' + identity)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(response)['project'], project)
+        restored = ScreenshotQueue(Settings(self.queue.settings.path))
+        self.assertEqual(restored.state()['currentPml'], '7')
+        self.assertEqual(restored.recovery(identity)['project'], project)
+        for bad in ('../outside', 'https://example.invalid', 'A' * 64):
+            self.assertEqual(self.request('/api/recovery?id=' + bad)[0], 409)
+        self.assertEqual(self.request('/api/recovery', 'POST', {'id': identity, 'project': project},
+                                      {'X-Rig-Token': 'wrong'})[0], 403)
+        before = self.queue.settings.path.read_bytes()
+        for invalid in (4, [], {}, 'a' * 81, 'a\nb'):
+            self.assertEqual(self.request('/api/current-pml', 'POST', {'value': invalid})[0], 409)
+        self.assertEqual(self.queue.settings.path.read_bytes(), before)
+
+    def test_journal_folder_picker_is_explicit_and_cancellation_preserves_source(self):
+        self.queue.journal_chooser = lambda initial: None
+        self.assertEqual(self.request('/api/change-journal-folder', 'POST')[0], 200)
+        self.assertIsNone(self.queue.journal.folder)
+        self.assertIn('canceled', self.queue.state()['journalNotice'])
+        journal = self.root / 'journals'
+        journal.mkdir()
+        self.queue.journal_chooser = lambda initial: journal
+        self.assertEqual(self.request('/api/change-journal-folder', 'POST')[0], 200)
+        self.assertEqual(self.queue.journal.folder, journal)
+        self.assertEqual(Settings(self.queue.settings.path).data['journalFolder'], str(journal))
+        self.assertEqual(list(journal.iterdir()), [])
+
     def test_no_arbitrary_file_or_remote_fetch_routes(self):
         for path in ('/api/image?id=../secret', '/api/image?path=C:/private.txt',
                      '/api/image?id=http://example.invalid/a.bmp', '/src/image_planner.py', '/../../private'):

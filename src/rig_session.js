@@ -42,10 +42,10 @@ const Rig = (() => {
    if(p?.schema!=='surface-mining-project'||p.version!==1||!p.rig)throw Error('No supported older rig markings found.');
    // Extract this one approved record; none of the surrounding workbook is retained.
    const rig=p.rig.baseMask!==undefined?(validate(p.rig),JSON.parse(JSON.stringify(p.rig))):migrate(p.rig);rig.selected=rig.selected||'edge';
-   return {schema:'rig-layout-project',version:2,image:null,rig,notes:'',calculation:null,legacy:true};
+   return {schema:'rig-layout-project',version:3,image:null,rig,notes:'',calculation:null,record:Deposit.empty(),detection:Detection.defaults(),legacy:true};
   }
-  keys(p,['schema','version','image','rig','notes','calculation']);
-  if(p.schema!=='rig-layout-project'||![1,2].includes(p.version))throw Error('Unsupported rig project version. Current work is unchanged.');
+  keys(p,['schema','version','image','rig','notes','calculation','record','metadata','detection']);
+  if(p.schema!=='rig-layout-project'||![1,2,3].includes(p.version))throw Error('Unsupported rig project version. Current work is unchanged.');
   if(p.version===1){p.rig=migrate(p.rig);p.version=2;p.calculation=null;}else validate(p.rig);
   if(typeof p.notes!=='string'||p.notes.length>4000)throw Error('Invalid project notes.');
   if(p.image!==null){
@@ -56,6 +56,7 @@ const Rig = (() => {
    keys(p.calculation,['id','edgeCount','conservativeCount','complete']);
    if(!/^layout-[a-f0-9]{64}$/.test(p.calculation.id)||![p.calculation.edgeCount,p.calculation.conservativeCount].every(n=>Number.isInteger(n)&&n>=0&&n<=128)||typeof p.calculation.complete!=='boolean'||!p.rig.mask||p.rig.cal.length!==2)throw Error('Invalid calculation receipt.');
   }
+  if(p.version<3){p.record=Deposit.empty();p.detection=Detection.defaults();p.version=3;}else{p.record=Deposit.validate(p.record);Detection.validate(p.detection);if(JSON.stringify(p.metadata)!==JSON.stringify(Deposit.structured(p.record)))throw Error('Project metadata contradicts its saved record.');}p.metadata=Deposit.structured(p.record);
   return p;
  }
  async function hash(bytes){const out=await crypto.subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(out),b=>b.toString(16).padStart(2,'0')).join('');}

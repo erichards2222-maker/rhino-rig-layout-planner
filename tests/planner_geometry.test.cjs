@@ -179,7 +179,7 @@ for (const file of ['index.html', 'src/planner_template.html']) {
       assert.equal(st.result, null);
       assert.equal(st.mode, 'seed');
       assert.equal(element('plan').disabled, true);
-      assert.equal(element('saveCsv').disabled, true);
+      assert.equal(element('saveCsv').disabled, false); // Metadata-only export is available.
       assert.match(element('status').className, /warn/);
       assert.match(element('status').textContent, /outside.*purple/i);
       element('imageCanvas').click(89.9, 80); // still inside the smaller component's final column

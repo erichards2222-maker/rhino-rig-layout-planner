@@ -86,7 +86,7 @@ class CompanionService:
 
 
 class WindowedLauncher:
-    def __init__(self, window, settings_path, folder=None, open_browser=True):
+    def __init__(self, window, settings_path, folder=None, open_browser=True, journal_folder=None):
         import tkinter as tk
         from tkinter import ttk
         self.window = window
@@ -95,7 +95,7 @@ class WindowedLauncher:
         self.lock = None
         self.dialogs = message_queue.Queue()
         self.window.title('Rhino Rig Layout Planner')
-        self.window.geometry('570x270')
+        self.window.geometry('670x320')
         self.window.minsize(450, 245)
         self.window.protocol('WM_DELETE_WINDOW', self.quit)
         panel = ttk.Frame(window, padding=18)
@@ -104,13 +104,16 @@ class WindowedLauncher:
         ttk.Label(panel, text='Local-only screenshot viewer. Keep this window open.').pack(anchor='w', pady=(6, 12))
         self.status = tk.StringVar(value='Starting local companion...')
         self.folder_text = tk.StringVar(value='No screenshot folder selected')
+        self.journal_text = tk.StringVar(value='Journal folder not selected; capture positions unavailable.')
         ttk.Label(panel, textvariable=self.status, wraplength=520).pack(anchor='w')
         ttk.Label(panel, textvariable=self.folder_text, wraplength=520).pack(anchor='w', pady=(8, 14))
+        ttk.Label(panel, textvariable=self.journal_text, wraplength=620).pack(anchor='w', pady=(0, 10))
         buttons = ttk.Frame(panel)
         buttons.pack(anchor='w')
         self.open_button = ttk.Button(buttons, text='Open planner', command=self.open_planner)
         self.open_button.pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='Change screenshot folder', command=self.change_folder).pack(side='left', padx=(0, 8))
+        ttk.Button(buttons, text='Choose journal folder', command=self.change_journal_folder).pack(side='left', padx=(0, 8))
         ttk.Button(buttons, text='Quit', command=self.quit).pack(side='left')
         self.open_button.state(['disabled'])
         self.window.update_idletasks()
@@ -121,7 +124,9 @@ class WindowedLauncher:
         try:
             settings = Settings(settings_path)
             self.lock = InstanceLock(settings_path, folder or settings.data['folder'])
-            self.queue = ScreenshotQueue(settings, folder, chooser=self.threaded_choose)
+            self.queue = ScreenshotQueue(settings, folder, chooser=self.threaded_choose,
+                                         journal_folder=journal_folder,
+                                         journal_chooser=lambda initial: self.threaded_choose(initial, journal=True))
             if not self.queue.folder:
                 selected = self.choose(None)
                 if selected:
@@ -144,21 +149,22 @@ class WindowedLauncher:
             return str(error)
         return public_error(error) + '\nOpen index.html for manual image selection, or use the diagnostics launcher.'
 
-    def choose(self, initial):
+    def choose(self, initial, journal=False):
         from tkinter import filedialog, messagebox
         try:
-            result = filedialog.askdirectory(parent=self.window, title='Choose your screenshot folder',
-                                            initialdir=str(initial or suggested_folder()), mustexist=True)
+            suggestion = Path.home() / 'Saved Games' / 'Frontier Developments' / 'Elite Dangerous' if journal else suggested_folder()
+            result = filedialog.askdirectory(parent=self.window, title='Choose your ' + ('journal' if journal else 'screenshot') + ' folder',
+                                            initialdir=str(initial or suggestion), mustexist=True)
             return local_folder(result) if result else None
         except Exception as error:
             messagebox.showerror('Screenshot folder', public_error(error), parent=self.window)
             return None
 
-    def threaded_choose(self, initial):
+    def threaded_choose(self, initial, journal=False):
         # HTTP workers enqueue requests; only the GUI thread touches native dialogs.
         event = threading.Event()
         result = []
-        self.dialogs.put((initial, event, result))
+        self.dialogs.put((('journal', initial) if journal else initial, event, result))
         while not event.wait(.1):
             if self.closed:
                 return None
@@ -175,13 +181,15 @@ class WindowedLauncher:
             self.status.set('Connected locally — ' + str(len(state['images'])) + ' checked image(s).' if state['folderAvailable']
                             else 'Screenshot folder unavailable. Choose a folder or reconnect its drive.')
             self.folder_text.set(state['folder'] or 'No screenshot folder selected')
+            self.journal_text.set((state['journalFolder'] or 'Journal folder not selected') +
+                                  (' — ' + state['journalNotice'] if state['journalNotice'] else ' — capture events indexed read-only'))
         try:
             initial, event, result = self.dialogs.get_nowait()
         except message_queue.Empty:
             pass
         else:
             try:
-                result.append(self.choose(initial))
+                result.append(self.choose(initial[1], journal=True) if isinstance(initial, tuple) and initial[0] == 'journal' else self.choose(initial))
             finally:
                 event.set()
         self.window.after(250, self.tick)
@@ -214,6 +222,22 @@ class WindowedLauncher:
             messagebox.showerror('Browser unavailable', 'Choose a default browser in Windows Settings and try Open planner again. '
                                  'You can also open index.html for manual mode.', parent=self.window)
 
+    def change_journal_folder(self):
+        if self.service is None or self.closed or self.service.server.stopping.is_set():
+            return
+        if not self.service.server.dialog_lock.acquire(blocking=False):
+            return
+        try:
+            selected = self.choose(self.queue.journal.folder, journal=True)
+            if selected:
+                try:
+                    self.queue.set_journal_folder(selected)
+                except Exception as error:
+                    from tkinter import messagebox
+                    messagebox.showerror('Journal folder', public_error(error), parent=self.window)
+        finally:
+            self.service.server.dialog_lock.release()
+
     def quit(self):
         if self.closed:
             return
@@ -234,6 +258,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--settings', type=Path, default=default_settings())
     parser.add_argument('--folder', type=Path)
+    parser.add_argument('--journal-folder', type=Path)
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args(argv)
     try:
@@ -252,7 +277,7 @@ def main(argv=None):
         messagebox.showerror('Python version', 'Python 3.10 or newer is required. Open index.html for manual mode.', parent=window)
         window.destroy()
         return 2
-    WindowedLauncher(window, args.settings, args.folder, not args.no_browser)
+    WindowedLauncher(window, args.settings, args.folder, not args.no_browser, args.journal_folder)
     window.mainloop()
     return 0
 

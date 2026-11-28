@@ -1,14 +1,16 @@
 const App = (() => {
  let dirty=false,revision=0,suppress=false,pending=null,imageIdentity=null,currentId=null,busy=false,stopped=false;
  let bridge=null,queue=null,polling=false,lastFolder=null,preferencesLoaded=false,preferenceWrites=Promise.resolve();
+ let recoveryTimer=null,recoveryWrites=Promise.resolve();const recoveryCache=new Map(),capturePml=new Map();
  let sourceEpoch=0,folderEpoch=0,stateEpoch=0,userTouched=false,connected=false,currentItem=null,autoOpened=false;
  function syncPendingSettings(){
   if(!pending)return false;
+  pending.notes=$('analysisNotes').value;pending.record=Metadata.snapshot();
   const current=Rig.settings();
   if(Object.keys(Rig.defaults).every(k=>pending.rig.settings[k]===current[k]))return false;
   pending.rig.settings=current;pending.rig.selected='edge';pending.calculation=null;return true;
  }
- function mark(){if(!suppress){syncPendingSettings();dirty=true;revision++;sourceEpoch++;userTouched=true;$('saveStatus').textContent='Unsaved analysis';}}
+ function mark(){if(!suppress){syncPendingSettings();dirty=true;revision++;sourceEpoch++;userTouched=true;$('saveStatus').textContent='Unsaved analysis';scheduleRecovery();}}
  rigChanged=mark;
  function clean(){dirty=false;$('saveStatus').textContent='Project saved / unchanged';}
  function preferences(){
@@ -22,25 +24,27 @@ const App = (() => {
  $('analysisNotes').addEventListener('input',mark);
  function working(img,meta){
   const w=meta.sourceWidth||img.naturalWidth,h=meta.sourceHeight||img.naturalHeight;
-  if(meta.detected_format==='bmp'){const factor=Math.max(1,Math.ceil(Math.max(w,h)/2048));return {width:Math.ceil(w/factor),height:Math.ceil(h/factor)};}
-  const scale=Math.min(1,2048/Math.max(img.naturalWidth,img.naturalHeight));return {width:Math.max(1,Math.round(img.naturalWidth*scale)),height:Math.max(1,Math.round(img.naturalHeight*scale))};
+  // Older BMP projects used an integer decimation. Their pinned working grid is
+  // retained on a verified original; new files use one transform for all formats.
+  if(pending?.image&&pending.image.sha256===meta.sha256&&pending.image.width===w&&pending.image.height===h)return {width:pending.rig.width,height:pending.rig.height};
+  const scale=Math.min(1,2048/Math.max(w,h));return {width:Math.max(1,Math.round(w*scale)),height:Math.max(1,Math.round(h*scale))};
  }
  function decode(dataUrl){
   return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{if(!img.naturalWidth||!img.naturalHeight||Math.max(img.naturalWidth,img.naturalHeight)>25000||img.naturalWidth*img.naturalHeight>130000000){reject(Error('Image dimensions exceed supported bounds.'));return;}resolve(img);};img.onerror=()=>reject(Error('Image is incomplete, corrupt or not supported by this browser.'));img.src=dataUrl;});
  }
  async function projectText(){
-  if(st.draft.length||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
+  if(st.draft.length||Detection.hasDraft()||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
   syncPendingSettings();
   const rig=pending?JSON.parse(JSON.stringify(pending.rig)):Rig.snapshot();
-  const image=pending?pending.image:imageIdentity,notes=$('analysisNotes').value;
+  const image=Deposit.clone(pending?pending.image:imageIdentity),notes=$('analysisNotes').value,record=Deposit.clone(pending?pending.record:Metadata.snapshot()),detection=Deposit.clone(pending?pending.detection:Detection.snapshot()),result=st.result?Deposit.clone(st.result):null,savedCalculation=pending?Deposit.clone(pending.calculation):null,wasPending=!!pending;
   if(pending?.legacy)throw Error('Reconnect and confirm the original screenshot before saving migrated markings.');
   if(rig.width&&!image)throw Error('Reselect the screenshot to establish its content fingerprint before saving.');
-  const calculation=pending?pending.calculation:await Rig.receipt(image,rig,st.result);
-  const p={schema:'rig-layout-project',version:2,image,rig,notes,calculation};const text=JSON.stringify(p,null,2);
+  const calculation=wasPending?savedCalculation:await Rig.receipt(image,rig,result);
+  const p={schema:'rig-layout-project',version:3,image,rig,notes,calculation,record,metadata:Deposit.structured(record),detection};const text=JSON.stringify(p,null,2);
   Rig.parse(text);return text;
  }
  async function save(){
-  const rev=revision,text=await projectText();saveBlob(text,'rig-project.json','application/json');
+  const rev=revision,text=await projectText();saveBlob(text,exportName(JSON.parse(text).record.id,'project.json'),'application/json');await recover(text);
   if(revision===rev)clean();return text;
  }
  function guard(){
@@ -54,13 +58,14 @@ const App = (() => {
    dialog.oncancel=e=>{e.preventDefault();finish(false);};dialog.showModal();
   });
  }
- function resetView(){suppress=true;resetResults();Object.assign(st,{img:null,base:null,w:0,h:0,mask:null,baseMask:null,legacyMask:false,bbox:null,maskArea:0,cal:[],poly:[],exclusions:[],draft:[],selectedExclusion:null,mode:'idle',source:{},scenario:'edge'});Editor.clearHistory();ctx.clearRect(0,0,canvas.width,canvas.height);setEnabled(false);setCalibrationLabels();renderSelection();suppress=false;imageIdentity=null;currentId=null;currentItem=null;$('sourceTag').textContent='No screenshot loaded';}
+ function resetView(){suppress=true;Detection.apply(Detection.defaults());resetResults();Object.assign(st,{img:null,base:null,w:0,h:0,mask:null,baseMask:null,legacyMask:false,bbox:null,maskArea:0,cal:[],poly:[],exclusions:[],draft:[],selectedExclusion:null,mode:'idle',source:{},scenario:'edge'});Editor.clearHistory();ctx.clearRect(0,0,canvas.width,canvas.height);setEnabled(false);setCalibrationLabels();renderSelection();suppress=false;imageIdentity=null;currentId=null;currentItem=null;$('sourceTag').textContent='No screenshot loaded';}
  async function openText(text,legacy=false){
   const candidate=Rig.parse(text,legacy); // Validate before changing the current session.
   userTouched=true;sourceEpoch++;
   if(!await guard())return false;
+  await recover();
   const same=candidate.image&&imageIdentity&&sameImage(candidate.image,imageIdentity);
-  clean();pending=candidate;suppress=true;Rig.setSettings(candidate.rig.settings);$('analysisNotes').value=candidate.notes;suppress=false;
+  clean();pending=candidate;suppress=true;Rig.setSettings(candidate.rig.settings);$('analysisNotes').value=candidate.notes;Metadata.apply(candidate.record);Detection.apply(candidate.detection);suppress=false;
   if(same){await restore();return true;}
   resetView();pending=candidate.rig.width?candidate:null;$('cancelRestore').hidden=!pending;
   clean();status(legacy?'Older rig markings selected. Choose the original image and explicitly confirm it; older files have no content fingerprint.':'Project opened. Reselect the original screenshot; content fingerprint and dimensions must match.');return true;
@@ -68,7 +73,7 @@ const App = (() => {
  async function restore(){
   syncPendingSettings();
   const p=pending;if(!p)return;const unsaved=dirty;
-  suppress=true;Rig.apply(p.rig);pending=null;$('cancelRestore').hidden=true;imageIdentity={...imageIdentity};suppress=false;
+  suppress=true;Rig.apply(p.rig);Metadata.apply(p.record);Detection.apply(p.detection);$('analysisNotes').value=p.notes;draw();pending=null;$('cancelRestore').hidden=true;imageIdentity={...imageIdentity};suppress=false;
   if(unsaved||p.legacy)mark();else clean();
   if(p.legacy){status('Older rig markings imported. Inspect the image and save a new rig-only project.');}
   else status('Matching screenshot verified. Markings restored; saved calculations are recalculated from the preserved inputs.');
@@ -77,19 +82,22 @@ const App = (() => {
  function sameImage(a,b){return ['sha256','width','height','workingWidth','workingHeight'].every(k=>a[k]===b[k]);}
  async function acceptImage(img,meta,id=null,ticket=null){
   if(ticket!==null&&ticket!==sourceEpoch)return false;
-  const dim=working(img,meta),identity={sha256:meta.sha256,width:meta.sourceWidth||img.naturalWidth,height:meta.sourceHeight||img.naturalHeight,workingWidth:dim.width,workingHeight:dim.height};
+  let dim=working(img,meta);const identity={sha256:meta.sha256,width:meta.sourceWidth||img.naturalWidth,height:meta.sourceHeight||img.naturalHeight,workingWidth:dim.width,workingHeight:dim.height};
   if(pending){
    if(pending.rig.width!==dim.width||pending.rig.height!==dim.height)throw Error('Image dimensions do not match the saved markings. Current project is unchanged.');
    if(pending.image&&!sameImage(pending.image,identity))throw Error('Screenshot content fingerprint does not match this project. Reselect the original image.');
    if(pending.legacy&&!window.confirm('This older project has no image fingerprint. Confirm this is the original screenshot with the same view and dimensions. Import only its rig markings?'))return false;
   }else if(!await guard())return false;
+  await recover();
+  if(!pending){const recovery=await readRecovery(identity,id);if(ticket!==null&&ticket!==sourceEpoch)return false;if(recovery){pending=recovery;dim={width:recovery.rig.width,height:recovery.rig.height};identity.workingWidth=dim.width;identity.workingHeight=dim.height;suppress=true;Rig.setSettings(recovery.rig.settings);Metadata.apply(recovery.record);$('analysisNotes').value=recovery.notes;suppress=false;}}
   if(ticket!==null&&ticket!==sourceEpoch)return false;
-  const restoring=!!pending;suppress=true;
+  const restoring=!!pending;suppress=true;Detection.apply(Detection.defaults());
   installImage(img,{...meta,workingWidth:dim.width,workingHeight:dim.height});
   imageIdentity=identity;currentId=id;currentItem=queue?.images.find(i=>i.id===id)||null;$('zoom').value='100';canvas.style.width='100%';
-  if(!restoring)$('analysisNotes').value='';suppress=false;
+  if(!restoring){$('analysisNotes').value='';Metadata.accept({...meta,captureQueueId:id});}suppress=false;
   if(restoring)await restore();else{clean();detectPurple(null);status(st.mask?'Purple region detected. Inspect the mask and calibrate this image before calculating.':'No reliable purple region found. Choose a region or draw a manual boundary.','warn');}
-  return true;
+  if(restoring&&meta.journalMatch)Metadata.journal(meta.journalMatch,meta.pmlSnapshot,meta.newCapture);
+  await recover();return true;
  }
  async function manualFile(file){
   if(!file)return false;if(file.size>80*1024*1024)throw Error('Manual image exceeds 80 MB. Use the Windows launcher for large BMP conversion.');
@@ -97,7 +105,7 @@ const App = (() => {
   const bytes=await file.arrayBuffer(),mime=kind(new Uint8Array(bytes,0,Math.min(16,bytes.byteLength)));
   if(!mime)throw Error('Unrecognized image content.');
   const url=URL.createObjectURL(new Blob([bytes],{type:mime}));
-  try{const img=await decode(url),sha256=await Rig.hash(bytes);return await acceptImage(img,{sha256,source_file_name:file.name,detected_format:mime.slice(6),sourceWidth:img.naturalWidth,sourceHeight:img.naturalHeight},null,ticket);}
+  try{const img=await decode(url),sha256=await Rig.hash(bytes);return await acceptImage(img,{sha256,source_file_name:file.name,newCapture:$('manualNewCapture').checked,detected_format:mime.slice(6),sourceWidth:img.naturalWidth,sourceHeight:img.naturalHeight},null,ticket);}
   finally{URL.revokeObjectURL(url);}
  }
  async function action(fn){
@@ -122,30 +130,32 @@ const App = (() => {
   const response=await fetch('/api/'+path,options),value=await response.json();
   if(!response.ok)throw Error(value.error||'Local screenshot request refused.');return value;
  }
- function ready(){return queue?.images.filter(i=>i.state==='ready')||[];}
- function compare(a,b){return (a.mtimeNs-b.mtimeNs)||((a.name||'').toLowerCase()<(b.name||'').toLowerCase()?-1:(a.name||'').toLowerCase()>(b.name||'').toLowerCase()?1:0)||((a.name||'')<(b.name||'')?-1:(a.name||'')>(b.name||'')?1:0)||(a.id<b.id?-1:a.id>b.id?1:0);}
+ function ready(){return (queue?.images.filter(i=>i.state==='ready')||[]).sort(compare);}
+ function compare(a,b){return ((Date.parse(a.captureTime)||a.mtimeNs/1000000)-(Date.parse(b.captureTime)||b.mtimeNs/1000000))||((a.name||'').toLowerCase()<(b.name||'').toLowerCase()?-1:(a.name||'').toLowerCase()>(b.name||'').toLowerCase()?1:0)||((a.name||'')<(b.name||'')?-1:(a.name||'')>(b.name||'')?1:0)||(a.id<b.id?-1:a.id>b.id?1:0);}
  function neighbor(direction){
   const items=ready(),index=items.findIndex(i=>i.id===currentId);
   if(index>=0)return items[index+direction]?.id||null;
   if(currentItem){const matches=items.filter(i=>direction<0?compare(i,currentItem)<0:compare(i,currentItem)>0);return (direction<0?matches.at(-1):matches[0])?.id||null;}
   return null;
  }
- function localTime(item){return Number.isFinite(item.mtimeNs)?new Date(item.mtimeNs/1000000).toLocaleString():'';}
+ function localTime(item){return item.captureTime?item.captureTime+' · capture time':Number.isFinite(item.mtimeNs)?new Date(item.mtimeNs/1000000).toISOString()+' · filesystem time':'';}
  function renderQueue(){
   const live=!!bridge&&!stopped,available=live&&connected&&queue?.folderAvailable,items=ready();
   $('olderImage').disabled=busy||!available||!neighbor(-1);
   $('newerImage').disabled=busy||!available||!neighbor(1);
   $('loadLatest').disabled=busy||!available||!items.length;
   $('browseImages').disabled=busy;
-  for(const id of ['refreshSource','changeFolder','stopCompanion'])$(id).disabled=busy||!live;
+  for(const id of ['refreshSource','changeFolder','changeJournalFolder','stopCompanion'])$(id).disabled=busy||!live;
   const index=items.findIndex(i=>i.id===currentId),item=index>=0?items[index]:currentItem;
   $('imagePosition').textContent=index>=0?'Image '+(index+1)+' of '+items.length+' (oldest to newest) · '+item.name+' · '+localTime(item):currentId?'Current screenshot is no longer available in this folder; analysis is retained.':st.img?'Manually selected screenshot':items.length?'Choose a screenshot':'No completed image yet';
   if(queue){
-   $('folderLabel').textContent=queue.folder||'Choose a screenshot folder';
+   $('folderLabel').textContent=(queue.folder||'Choose a screenshot folder')+' · Journal: '+(queue.journalFolder||'Not selected');
    $('pendingCount').textContent=items.filter(i=>!i.loaded).length+' new · '+items.length+' ready';
    const files=queue.files||queue.images,checking=files.filter(i=>['candidate','pending'].includes(i.state)).length,bad=files.filter(i=>['rejected','unavailable'].includes(i.state)).length;
    $('queueNotice').textContent=(!connected?'Connection unavailable. Current work is retained. ':queue.notice||'')+(checking?' Checking '+checking+' image(s); the newest ready image may be older than a file still being written.':'')+(bad?' '+bad+' unavailable/unreadable image(s); see Browse.':'')+(!(queue.discoveryComplete??queue.scanComplete)?' Initial folder discovery is still in progress.':'');
   }
+  for(const [a,b] of [['canvasOlder','olderImage'],['canvasNewer','newerImage'],['canvasLatest','loadLatest'],['canvasRefresh','refreshSource']])$(a).disabled=$(b).disabled;
+  $('canvasPosition').textContent=$('pendingCount').textContent+' · '+$('imagePosition').textContent;
   if($('galleryDialog').open)renderGallery();
  }
  let galleryLimit=100;
@@ -166,14 +176,17 @@ const App = (() => {
  $('galleryManual').addEventListener('click',()=>{$('galleryDialog').close();$('newFile').click();});
  function installQueue(value){
   if(lastFolder!==null&&lastFolder!==value.folder){sourceEpoch++;currentId=null;currentItem=null;}
-  queue=value;lastFolder=value.folder;connected=true;renderQueue();
+  queue=value;lastFolder=value.folder;connected=true;
+  for(const item of value.images){if(!capturePml.has(item.id))capturePml.set(item.id,item.pmlSnapshot||{value:item.newCapture?Metadata.currentPml:null});}
+  const active=value.images.find(i=>i.id===currentId);if(active?.journalMatch)Metadata.journal(active.journalMatch,active.pmlSnapshot,active.newCapture);
+  renderQueue();
  }
  async function poll(){
   if(!bridge||stopped||polling)return;polling=true;const folderTicket=folderEpoch,stateTicket=++stateEpoch;
   try{
    const first=await api('state');if(folderTicket!==folderEpoch||stateTicket!==stateEpoch||stopped)return;installQueue(first);
    if(!preferencesLoaded){
-    preferencesLoaded=true;
+    preferencesLoaded=true;Metadata.setDefault(queue.currentPml??null,true);
     if(revision===0&&!pending&&!st.img&&!userTouched&&queue.preferences){Rig.validateSettings(queue.preferences);suppress=true;Rig.setSettings(queue.preferences);suppress=false;renderSelection();}
    }
    // Check newest candidates first. A failed/locked file never blocks its neighbors.
@@ -201,16 +214,34 @@ const App = (() => {
   const ticket=++sourceEpoch,folderTicket=folderEpoch;
   const data=await api('image?id='+encodeURIComponent(id)),img=await decode(data.dataUrl);
   if(ticket!==sourceEpoch||folderTicket!==folderEpoch||stopped||automatic&&(userTouched||pending||st.img||dirty))return false;
-  const ok=await acceptImage(img,{sha256:data.sha256,detected_format:data.format,sourceWidth:data.sourceWidth||img.naturalWidth,sourceHeight:data.sourceHeight||img.naturalHeight,source_file_name:queue?.images.find(i=>i.id===id)?.name},id,ticket);
+  const ok=await acceptImage(img,{sha256:data.sha256,detected_format:data.format,sourceWidth:data.sourceWidth||img.naturalWidth,sourceHeight:data.sourceHeight||img.naturalHeight,source_file_name:queue?.images.find(i=>i.id===id)?.name,newCapture:data.newCapture??queue?.images.find(i=>i.id===id)?.newCapture,pmlSnapshot:data.pmlSnapshot||capturePml.get(id),journalMatch:data.journalMatch||queue?.images.find(i=>i.id===id)?.journalMatch},id,ticket);
   if(ok){const value=await api('loaded',{id});if(folderTicket===folderEpoch)installQueue(value);}return ok;
  }
  $('olderImage').addEventListener('click',()=>action(()=>loadQueued(neighbor(-1))));
  $('newerImage').addEventListener('click',()=>action(()=>loadQueued(neighbor(1))));
  $('loadLatest').addEventListener('click',()=>action(()=>loadQueued(ready().at(-1)?.id)));
  $('refreshSource').addEventListener('click',()=>action(async()=>{const ticket=++stateEpoch,value=await api('refresh',{});if(ticket===stateEpoch)installQueue(value);$('connectionStatus').textContent='Windows-local screenshot companion';}));
+ $('changeJournalFolder').addEventListener('click',()=>action(async()=>{const value=await api('change-journal-folder',{});installQueue(value);}));
  $('changeFolder').addEventListener('click',()=>action(async()=>{userTouched=true;sourceEpoch++;folderEpoch++;stateEpoch++;const value=await api('change-folder',{});installQueue(value);}));
  $('stopCompanion').addEventListener('click',()=>action(async()=>{if(!await guard())return false;sourceEpoch++;folderEpoch++;await api('stop',{});stopped=true;connected=false;$('connectionStatus').textContent='Companion stopped — current image remains available';return true;}));
 
+ function recoveryKey(identity,id){return 'rig-recovery-v3-'+(id||identity?.sha256||'none');}
+ function scheduleRecovery(){if(recoveryTimer)clearTimeout(recoveryTimer);recoveryTimer=setTimeout(()=>{recoveryTimer=null;recover();},400);}
+ async function recover(text=null){
+  if(suppress||pending||!imageIdentity||Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)return;
+  const key=recoveryKey(imageIdentity,currentId),id=currentId;
+  try{const payload=text||await projectText();recoveryCache.set(key,payload);let local=true;try{localStorage.setItem(key,payload);}catch{local=false;}
+   if(bridge&&id&&!stopped){recoveryWrites=recoveryWrites.catch(()=>{}).then(()=>api('recovery',{id,project:JSON.parse(payload)}));await recoveryWrites;}
+   else if(!local)throw Error('Browser storage is unavailable');
+   $('recoveryStatus').textContent='Local recovery saved for this image';
+  }catch(e){$('recoveryStatus').textContent='Local recovery unavailable: '+e.message+'. Use Save project.';}
+ }
+ async function readRecovery(identity,id){
+  const key=recoveryKey(identity,id);try{let text=recoveryCache.get(key)||localStorage.getItem(key);if(bridge&&id&&!stopped){const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project)text=JSON.stringify(saved.project);}if(!text)return null;const p=Rig.parse(text);if(p.image&&p.image.sha256===identity.sha256&&p.image.width===identity.width&&p.image.height===identity.height){return p;}}catch(e){$('recoveryStatus').textContent='Recovery could not be loaded; portable projects remain available.';}return null;
+ }
+ Metadata.bind(mark,value=>{if(bridge&&!stopped)preferenceWrites=preferenceWrites.then(()=>api('current-pml',{value})).catch(e=>{$('recoveryStatus').textContent='Current PML was not saved by companion: '+e.message;});});
+ for(const [a,b] of [['canvasOlder','olderImage'],['canvasNewer','newerImage'],['canvasLatest','loadLatest'],['canvasRefresh','refreshSource'],['canvasSave','saveProject']])$(a).addEventListener('click',()=>$(b).click());
+ $('canvasViewport').addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target?.tagName)||!e.altKey)return;const key=e.key==='ArrowLeft'?'olderImage':e.key==='ArrowRight'?'newerImage':e.key==='End'?'loadLatest':null;if(key){e.preventDefault();$(key).click();}});
  if(location.protocol==='http:'&&location.hostname==='127.0.0.1'){
   let token=new URLSearchParams(location.hash.slice(1)).get('rig-token');
   try{token=token||sessionStorage.getItem('rig-companion-token');}catch{}
@@ -226,5 +257,5 @@ const App = (() => {
   await acceptImage(img,{...meta,sourceWidth:meta.decoded_dimensions?.[0]||img.naturalWidth,sourceHeight:meta.decoded_dimensions?.[1]||img.naturalHeight});
  });
  renderSelection();
- return {projectText,openText,manualFile,acceptImage,guard,save,decode,working,loadQueued,poll,action,ready,neighbor,installQueue,get currentId(){return currentId;},get dirty(){return dirty;},get pending(){return pending;},get identity(){return imageIdentity;}};
+ return {projectText,recover,readRecovery,openText,manualFile,acceptImage,guard,save,decode,working,loadQueued,poll,action,ready,neighbor,installQueue,get currentId(){return currentId;},get dirty(){return dirty;},get pending(){return pending;},get identity(){return imageIdentity;}};
 })();

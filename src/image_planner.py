@@ -80,7 +80,7 @@ def _png_chunk(tag: bytes, payload: bytes) -> bytes:
             struct.pack('>I',zlib.crc32(tag + payload)&0xffffffff))
 
 
-def bmp_to_png(data: bytes, max_side=2048) -> tuple[bytes,int,int,int,int]:
+def bmp_to_png(data: bytes, max_side=None) -> tuple[bytes,int,int,int,int]:
     if len(data)<54 or data[:2]!=b'BM':
         raise ImageRefusal('NOT_A_BITMAP')
     offset=struct.unpack_from('<I',data,10)[0]
@@ -96,7 +96,9 @@ def bmp_to_png(data: bytes, max_side=2048) -> tuple[bytes,int,int,int,int]:
     stride=((width*depth+31)//32)*4
     if offset < 14+dib_len or offset+stride*h>len(data):
         raise ImageRefusal('BMP_TRUNCATED_OR_INVALID_PIXEL_OFFSET')
-    factor=max(1, (max(width,h)+max_side-1)//max_side)
+    # Preserve all source pixels by default. The browser applies the same working
+    # transform to BMP, PNG, JPEG and WebP; integer subsampling skipped thin edges.
+    factor=max(1, (max(width,h)+max_side-1)//max_side) if max_side else 1
     ow=(width+factor-1)//factor
     oh=(h+factor-1)//factor
     comp=zlib.compressobj(level=6)
@@ -214,6 +216,7 @@ def source_info(path:Path, allowed_root:Path|None=None)-> tuple[bytes,dict]:
     receipt=dict(detected_format=kind,sha256=hashlib.sha256(data).hexdigest(),
                  source_bytes=len(data),
                  decoded_dimensions=[w,h] if w else None,planner_dimensions=[ow,oh] if ow else None,
+                 original_to_decoded={'scaleX': ow/w, 'scaleY': oh/h, 'offsetX': 0, 'offsetY': 0},
                  image_downsample_factor=max(1,(w+ow-1)//ow) if ow else None,
                  note='Original image is unchanged; suggested rig positions are unverified geometric estimates')
     return b'data:'+mime.encode()+b';base64,'+base64.b64encode(usable),receipt
