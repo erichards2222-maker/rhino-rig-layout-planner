@@ -31,7 +31,7 @@ class BoundaryTests(unittest.TestCase):
 
     def test_active_application_contains_only_image_modules(self):
         src = ROOT / "src"
-        self.assertEqual({p.name for p in src.glob("*.js")}, {"rig.js", "rig_session.js", "app.js", "png_export.js", "deposit_metadata.js", "detection.js"})
+        self.assertEqual({p.name for p in src.glob("*.js")}, {"rig.js", "rig_session.js", "app.js", "png_export.js", "deposit_metadata.js", "detection.js", "export_names.js"})
         self.assertEqual({p.name for p in src.glob("*.py")}, {"image_planner.py", "screenshot_companion.py", "windowed_launcher.py", "journal_capture.py"})
         self.assertEqual({p.name for p in src.glob("*.html")}, {"shell.html", "planner_template.html"})
 

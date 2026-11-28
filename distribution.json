@@ -50,7 +50,10 @@
     "tests/deposit_metadata.test.cjs",
     "tests/detection.test.cjs",
     "tests/test_journal_capture.py",
-    "CANDIDATE_NOTES.md"
+    "CANDIDATE_NOTES.md",
+    "src/export_names.js",
+    "tests/recovery_order.test.cjs",
+    "tests/export_naming_review.test.cjs"
   ],
   "runtimeFiles": [
     "LICENSE",

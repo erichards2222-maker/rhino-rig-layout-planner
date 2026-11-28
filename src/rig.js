@@ -247,46 +247,53 @@ function selectedLayout(){return st.result?.[st.scenario]||null;}
 function renderSelection(){
  const s=selectedLayout(),edge=st.scenario==='edge',inset=edge?0:Number($('marginMeters').value);
  $('selectedMode').textContent=edge?'EDGE-ALLOWED — 0 m boundary inset':'CONSERVATIVE — '+inset+' m boundary inset';
- $('primaryCount').textContent=s?s.points.length:'—';
+ $('primaryCount').textContent=s?s.points.length:'Layout not calculated';
+ $('primaryCount').className=s?'':'uncalculated';
+ $('primaryCaption').textContent=s?'candidate centers':'';
  $('selectedAssumptions').textContent='Minimum center spacing: '+$('spacingMeters').value+' m. Selected additional inset: '+inset+' m.';
  $('toggleMargin').textContent=edge?'CONSERVATIVE — optional comparison':'EDGE-ALLOWED — 0 m (default)';
 }
 $('toggleMargin').addEventListener('click',()=>{st.scenario=st.scenario==='safe'?'edge':'safe';rigChanged();renderSelection();renderTable();draw();});
-let exportSequence=0;
-function exportName(id,suffix){return 'rig-'+id+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+(++exportSequence)+'-'+suffix;}
 function exportSnapshot(){
  if(!st.img)return null;if(Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the preview/drawing before export.');
  const result=st.result?JSON.parse(JSON.stringify(st.result)):null,scenario=st.scenario,record=Metadata.snapshot();
  const selected=result?.[scenario]||{points:[],marginM:scenario==='safe'?Number($('marginMeters').value):0,spacingM:Number($('spacingMeters').value)};
- return {schema:'rig-deposit-layout',version:3,record,metadata:Deposit.structured(record),image:App.identity,transform:App.identity?{originalWidth:App.identity.width,originalHeight:App.identity.height,workingWidth:st.w,workingHeight:st.h,originalPixelsPerWorkingX:App.identity.width/st.w,originalPixelsPerWorkingY:App.identity.height/st.h}:null,notes:$('analysisNotes').value,result,scenario,selected,candidateCount:selected.points.length,calculationState:result?'calculated':'not-calculated',qualification:'Geometric estimate; no verified deployment or maximum capacity'};
+ return {schema:'rig-deposit-layout',version:3,record,metadata:Deposit.structured(record),image:App.identity?Deposit.clone(App.identity):null,rig:Rig.snapshot(),detection:Detection.snapshot(),referenceM:Number($('referenceMeters').value),transform:App.identity?{originalWidth:App.identity.width,originalHeight:App.identity.height,workingWidth:st.w,workingHeight:st.h,originalPixelsPerWorkingX:App.identity.width/st.w,originalPixelsPerWorkingY:App.identity.height/st.h}:null,notes:$('analysisNotes').value,result,scenario,selected,candidateCount:result?selected.points.length:null,calculationState:result?'calculated':'not-calculated',qualification:'Geometric estimate; no verified deployment or maximum capacity'};
 }
 function footerLines(snapshot){const s=snapshot.selected;return [
- (snapshot.scenario==='edge'?'EDGE-ALLOWED':'CONSERVATIVE')+' | '+s.points.length+' candidate centers | inset '+s.marginM+' m',
+ (snapshot.result?(snapshot.scenario==='edge'?'EDGE-ALLOWED':'CONSERVATIVE')+' | '+s.points.length+' candidate centers':'Layout not calculated | '+(snapshot.scenario==='edge'?'EDGE-ALLOWED':'CONSERVATIVE'))+' | inset '+s.marginM+' m',
  ...Deposit.lines(snapshot.record),
- 'Spacing '+s.spacingM+' m | provisional reference '+(snapshot.result?.referenceM??$('referenceMeters').value)+' m'+(snapshot.result?'':' | Layout not calculated'),
+ 'Spacing '+s.spacingM+' m | provisional reference '+(snapshot.result?.referenceM??snapshot.referenceM)+' m',
  'Geometric estimate. Check in game. Not verified deployable or maximum capacity.',
- 'Image record: '+snapshot.record.id
+ 'Image record: '+snapshot.record.id,
+ ...(snapshot.notes?['Analysis notes: '+snapshot.notes]:[])
  ];}
 function wrapFooter(c,lines,width){const measure=t=>c.measureText?c.measureText(t).width:t.length*9;const output=[];for(const line of lines){let row='';for(const word of line.split(' ')){const next=row?row+' '+word:word;if(measure(next)<=width){row=next;continue;}if(row)output.push(row);row='';for(const character of word){if(measure(row+character)>width&&row){output.push(row);row='';}row+=character;}}if(row)output.push(row);}return output;}
 function exportCanvas(snapshot=exportSnapshot()){
  if(!snapshot)throw Error('Choose a screenshot first.');
- const out=document.createElement('canvas');out.width=Math.max(900,st.w);const c=out.getContext('2d'),font=Math.max(16,Math.min(24,out.width/70)),lineHeight=Math.ceil(font*1.5),pad=20;
- c.font=font+'px Arial';const lines=wrapFooter(c,footerLines(snapshot),out.width-2*pad);out.height=st.h+pad*2+lines.length*lineHeight;
+ const imageHeight=snapshot.transform?.workingHeight||st.h,imageWidth=snapshot.transform?.workingWidth||st.w;
+ const out=document.createElement('canvas');out.width=Math.max(900,imageWidth);const c=out.getContext('2d'),font=Math.max(16,Math.min(24,out.width/70)),lineHeight=Math.ceil(font*1.5),pad=20;
+ c.font=font+'px Arial';const lines=wrapFooter(c,footerLines(snapshot),out.width-2*pad);out.height=imageHeight+pad*2+lines.length*lineHeight;
  c.fillStyle='#102025';c.fillRect(0,0,out.width,out.height);Detection.cleanCanvas(()=>c.drawImage(canvas,0,0));
- c.fillStyle='#fff';c.font=font+'px Arial';c.textAlign='left';c.textBaseline='top';lines.forEach((line,i)=>c.fillText(line,pad,st.h+pad+i*lineHeight));return out;
+ c.fillStyle='#fff';c.font=font+'px Arial';c.textAlign='left';c.textBaseline='top';lines.forEach((line,i)=>c.fillText(line,pad,imageHeight+pad+i*lineHeight));return out;
 }
 function csvCell(value){if(value===null||value===undefined)return '"Not recorded"';let s=String(value);if(/^[=+@]/.test(s)||/^-[^0-9]/.test(s))s="'"+s;return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}
 function candidateCsv(snapshot=exportSnapshot()){
  if(!snapshot)return '';const s=snapshot.selected,line=snapshot.result?.calibrationLine,o=line?{x:(line[0].x+line[1].x)/2,y:(line[0].y+line[1].y)/2}:null,m=snapshot.metadata;
  const fields=['system','body','pml','latitude','longitude','amount','density','commodity','commodityCode','captureTime','recordId'];
- const headers=['candidate','image_x_px','image_y_px','right_from_reference_m','down_from_reference_m','scenario','boundary_inset_m','minimum_spacing_m','qualification','record_type',...fields,'journal_match','missing_reasons','original_x_px','original_y_px','capture_provenance','source_file_name','filesystem_modified_ns'];
- const rows=[headers.join(',')];for(const p of s.points.length?s.points:[null]){const row=[p?.n??null,p?p.x.toFixed(6):null,p?p.y.toFixed(6):null,p&&o?((p.x-o.x)*snapshot.result.mpp).toFixed(6):null,p&&o?((p.y-o.y)*snapshot.result.mpp).toFixed(6):null,snapshot.scenario==='edge'?'EDGE-ALLOWED':'CONSERVATIVE',s.marginM,s.spacingM,'Geometric estimate; unverified deployment',p?'candidate':'metadata-only',...fields.map(k=>m[k]),m.provenance.journalMatch.status,JSON.stringify(m.missingReasons),p&&snapshot.transform?p.x*snapshot.transform.originalPixelsPerWorkingX:null,p&&snapshot.transform?p.y*snapshot.transform.originalPixelsPerWorkingY:null,JSON.stringify(m.provenance),m.imageSource.fileName,m.imageSource.filesystemTimeNs];rows.push(row.map(csvCell).join(','));}return rows.join('\r\n')+'\r\n';
+ const headers=['candidate','image_x_px','image_y_px','right_from_reference_m','down_from_reference_m','scenario','boundary_inset_m','minimum_spacing_m','qualification','record_type',...fields,'journal_match','missing_reasons','original_x_px','original_y_px','capture_provenance','source_file_name','filesystem_modified_ns','calculation_state','planned_rig_count','analysis_notes'];
+ const rows=[headers.join(',')];for(const p of s.points.length?s.points:[null]){const row=[p?.n??null,p?p.x.toFixed(6):null,p?p.y.toFixed(6):null,p&&o?((p.x-o.x)*snapshot.result.mpp).toFixed(6):null,p&&o?((p.y-o.y)*snapshot.result.mpp).toFixed(6):null,snapshot.scenario==='edge'?'EDGE-ALLOWED':'CONSERVATIVE',s.marginM,s.spacingM,'Geometric estimate; unverified deployment',p?'candidate':'metadata-only',...fields.map(k=>m[k]),m.provenance.journalMatch.status,JSON.stringify(m.missingReasons),p&&snapshot.transform?p.x*snapshot.transform.originalPixelsPerWorkingX:null,p&&snapshot.transform?p.y*snapshot.transform.originalPixelsPerWorkingY:null,JSON.stringify(m.provenance),m.imageSource.fileName,m.imageSource.filesystemTimeNs,snapshot.calculationState,snapshot.candidateCount??'NotCalculated',snapshot.notes];rows.push(row.map(csvCell).join(','));}return rows.join('\r\n')+'\r\n';
 }
 function preparePrint(snapshot=exportSnapshot()){if(!snapshot)return;const output=exportCanvas(snapshot),img=document.createElement('img');img.src=output.toDataURL('image/png');img.alt='Annotated deposit image and complete metadata';$('printReport').replaceChildren(img);return output;}
-function exportAction(fn){try{const snapshot=exportSnapshot();if(snapshot)fn(snapshot);}catch(e){status(e.message,'warn');}}
-$('savePng').addEventListener('click',()=>exportAction(snapshot=>{const output=exportCanvas(snapshot);output.toBlob(async b=>{try{if(!b)throw Error('PNG encoding failed.');const clean=await cleanPng(b);saveBlob(clean,exportName(snapshot.record.id,'annotated-'+snapshot.scenario+'.png'),'image/png');}catch(e){status('PNG export stopped: '+e.message,'error');}},'image/png');}));
-$('saveCsv').addEventListener('click',()=>exportAction(snapshot=>saveBlob(candidateCsv(snapshot),exportName(snapshot.record.id,'candidates.csv'),'text/csv')));
-$('saveJson').addEventListener('click',()=>exportAction(snapshot=>saveBlob(JSON.stringify(snapshot,null,2),exportName(snapshot.record.id,'layout.json'),'application/json')));
-$('printLayout').addEventListener('click',()=>exportAction(snapshot=>{preparePrint(snapshot);window.print();}));
-if(typeof window!=='undefined')window.addEventListener?.('beforeprint',()=>{try{preparePrint();}catch(e){$('printReport').textContent=e.message;}});
+function exportAction(type,fn){try{const snapshot=exportSnapshot();if(snapshot)fn(snapshot,ExportNames.reserve(snapshot,type));}catch(e){status(e.message,'warn');}}
+$('savePng').addEventListener('click',()=>exportAction('annotated',(snapshot,name)=>{const output=exportCanvas(snapshot);output.toBlob(async b=>{try{if(!b)throw Error('PNG encoding failed.');const clean=await cleanPng(b);saveBlob(clean,name.filename,'image/png');}catch(e){status('PNG export stopped: '+e.message,'error');}},'image/png');}));
+$('saveCsv').addEventListener('click',()=>exportAction('candidates',(snapshot,name)=>saveBlob(candidateCsv(snapshot),name.filename,'text/csv')));
+$('saveJson').addEventListener('click',()=>exportAction('layout',(snapshot,name)=>saveBlob(JSON.stringify(snapshot,null,2),name.filename,'application/json')));
+let printSession=null;
+function startPrint(snapshot,name){if(!printSession)printSession={title:document.title};preparePrint(snapshot);document.title=name.stem+'_print';}
+$('printLayout').addEventListener('click',()=>exportAction('print',(snapshot,name)=>{startPrint(snapshot,name);window.print();}));
+if(typeof window!=='undefined'){
+ window.addEventListener?.('beforeprint',()=>{if(printSession)return;try{exportAction('print',startPrint);}catch(e){$('printReport').textContent=e.message;}});
+ window.addEventListener?.('afterprint',()=>{if(printSession){document.title=printSession.title;printSession=null;}});
+}
 ctx.fillStyle='#13282b';ctx.fillRect(0,0,900,500);ctx.fillStyle='#b8c8c7';ctx.font='22px system-ui';ctx.textAlign='center';ctx.fillText('Choose a local image above',450,240);

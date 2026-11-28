@@ -9,3 +9,5 @@
 #calibrationLoupe{pointer-events:none}
 
 @media(max-width:850px){.capture-default>div{flex-basis:100%}}
+
+.headline strong.uncalculated{font-size:26px;line-height:1.3}

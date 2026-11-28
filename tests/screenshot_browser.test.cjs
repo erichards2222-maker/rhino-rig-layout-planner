@@ -21,7 +21,7 @@ function server(images){
 
 test('clean launch selects newest and browsing includes all already-viewed images without wrapping',async t=>{
  const s=server([item('a',1),item('b',2),item('c',3)]),a=load({network:s.network});t.after(()=>a.close());
- await wait(()=>a.App.currentId==='c'.repeat(64));
+ await wait(()=>a.App.currentId==='c'.repeat(64)&&!a.el('olderImage').disabled);
  assert.equal(a.App.neighbor(1),null);assert.equal(a.App.neighbor(-1),'b'.repeat(64));
  await navigate(a,()=>a.el('olderImage').click());await wait(()=>a.App.currentId==='b'.repeat(64));
  await navigate(a,()=>a.el('olderImage').click());await wait(()=>a.App.currentId==='a'.repeat(64));

@@ -19,6 +19,7 @@ function load({storageDenied=false,network=null,storage=new Map()}={}) {
       replaceChildren(...children){e.children=children;},remove(){},
       getBoundingClientRect(){return {left:0,top:0,width:e.width||120,height:e.height||100};},
       showModal(){e.open=true;},close(){e.open=false;},
+      toDataURL(){return 'data:image/png;base64,c3ludGhldGlj';},
       toBlob(fn,type){fn(new Blob(['synthetic encoded output'],{type}));}
     };
     let data=null;const ops=[];
@@ -37,7 +38,8 @@ function load({storageDenied=false,network=null,storage=new Map()}={}) {
   el('analysisNotes').value='';
   const document={getElementById:el,createElement:element,body:element('body')};
   const setTimer=(fn,ms)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);timers.add(t);return t;};
-  const context={document,window:{addEventListener(){},confirm(){return true;},print(){}},location:{protocol:'file:',hostname:'',hash:''},
+  const windowEvents=new Map();
+  const context={document,window:{addEventListener(name,fn){if(!windowEvents.has(name))windowEvents.set(name,[]);windowEvents.get(name).push(fn);},confirm(){return true;},print(){}},location:{protocol:'file:',hostname:'',hash:''},
     localStorage:{getItem(k){if(storageDenied)throw Error('Denied');return storage.get(k)||null;},setItem(k,v){if(storageDenied)throw Error('Quota');storage.set(k,v);}},
     crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,Uint8ClampedArray,ArrayBuffer,Blob,Buffer,URLSearchParams,
     URL:{createObjectURL(blob){const id='blob:test-'+(++token);urls.set(id,blob);return id;},revokeObjectURL(id){urls.delete(id);}},
@@ -51,8 +53,8 @@ function load({storageDenied=false,network=null,storage=new Map()}={}) {
     context.Image=class{constructor(){this.naturalWidth=24;this.naturalHeight=24;}set src(value){Promise.resolve().then(()=>value==='corrupt'?this.onerror():this.onload());}};
   }
   const scripts=[...html.matchAll(/<script>\s*([\s\S]*?)<\/script>/g)].map(m=>m[1]).join('\n');
-  const api=vm.runInNewContext(scripts+'\n;({App,Rig,Deposit,Metadata,Detection,exportSnapshot,footerLines,wrapFooter,preparePrint,st,installImage,makePlan,resetResults,metersPerPixel,candidateCsv,exportCanvas,renderSelection,renderTable,draw,insetCheck,layoutSolver,selectedLayout,Editor})',context);
-  return {...api,el,exports,context,storage,close(){for(const t of timers)clearTimeout(t);}};
+  const api=vm.runInNewContext(scripts+'\n;({App,Rig,Deposit,Metadata,Detection,ExportNames,exportSnapshot,footerLines,wrapFooter,preparePrint,st,installImage,makePlan,resetResults,metersPerPixel,candidateCsv,exportCanvas,renderSelection,renderTable,draw,insetCheck,layoutSolver,selectedLayout,Editor})',context);
+  return {...api,el,exports,context,storage,async fireWindow(name){for(const fn of windowEvents.get(name)||[])await fn({preventDefault(){}});},close(){for(const t of timers)clearTimeout(t);}};
 }
 const clone=x=>JSON.parse(JSON.stringify(x));
 async function wait(fn){for(let i=0;i<300;i++){if(fn())return;await new Promise(r=>setTimeout(r,4));}throw Error('Test condition did not complete');}

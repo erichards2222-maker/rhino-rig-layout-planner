@@ -1,7 +1,8 @@
 const App = (() => {
  let dirty=false,revision=0,suppress=false,pending=null,imageIdentity=null,currentId=null,busy=false,stopped=false;
  let bridge=null,queue=null,polling=false,lastFolder=null,preferencesLoaded=false,preferenceWrites=Promise.resolve();
- let recoveryTimer=null,recoveryWrites=Promise.resolve();const recoveryCache=new Map(),capturePml=new Map();
+ let recoveryTimer=null,recoveryWrites=Promise.resolve(),snapshotGeneration=0;
+ const recoveryCache=new Map(),recoveryGenerations=new Map(),recoveryJobs=new Map(),projectCaptures=new WeakMap(),capturePml=new Map();
  let sourceEpoch=0,folderEpoch=0,stateEpoch=0,userTouched=false,connected=false,currentItem=null,autoOpened=false;
  function syncPendingSettings(){
   if(!pending)return false;
@@ -32,20 +33,35 @@ const App = (() => {
  function decode(dataUrl){
   return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{if(!img.naturalWidth||!img.naturalHeight||Math.max(img.naturalWidth,img.naturalHeight)>25000||img.naturalWidth*img.naturalHeight>130000000){reject(Error('Image dimensions exceed supported bounds.'));return;}resolve(img);};img.onerror=()=>reject(Error('Image is incomplete, corrupt or not supported by this browser.'));img.src=dataUrl;});
  }
- async function projectText(){
+ function freeze(value){if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;}
+ function captureProject(){
   if(st.draft.length||Detection.hasDraft()||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
   syncPendingSettings();
   const rig=pending?JSON.parse(JSON.stringify(pending.rig)):Rig.snapshot();
   const image=Deposit.clone(pending?pending.image:imageIdentity),notes=$('analysisNotes').value,record=Deposit.clone(pending?pending.record:Metadata.snapshot()),detection=Deposit.clone(pending?pending.detection:Detection.snapshot()),result=st.result?Deposit.clone(st.result):null,savedCalculation=pending?Deposit.clone(pending.calculation):null,wasPending=!!pending;
   if(pending?.legacy)throw Error('Reconnect and confirm the original screenshot before saving migrated markings.');
   if(rig.width&&!image)throw Error('Reselect the screenshot to establish its content fingerprint before saving.');
-  const calculation=wasPending?savedCalculation:await Rig.receipt(image,rig,result);
-  const p={schema:'rig-layout-project',version:3,image,rig,notes,calculation,record,metadata:Deposit.structured(record),detection};const text=JSON.stringify(p,null,2);
-  Rig.parse(text);return text;
+  const metadata=Deposit.structured(record),snapshot=wasPending||!st.img?{record,metadata,image,rig,notes,detection,scenario:rig.selected,result:null,candidateCount:null,calculationState:'not-calculated',referenceM:rig.settings.referenceMeters}:{...exportSnapshot(),record,metadata,image,rig,notes,detection};
+  // Capture order belongs to the payload, before any receipt or download awaits.
+  // Read-only projectText calls reserve an order but do not supersede recovery.
+  const capture=freeze({image,rig,notes,record,metadata,detection,result,savedCalculation,wasPending,exportSnapshot:snapshot,key:recoveryKey(image,currentId),id:currentId,revision,generation:++snapshotGeneration,recoveryAllowed:!suppress&&!wasPending&&!!imageIdentity});
+  projectCaptures.set(capture,null);return capture;
+ }
+ async function projectText(capture=captureProject()){
+  if(!projectCaptures.has(capture))throw Error('Project serialization requires its original captured snapshot.');
+  if(!projectCaptures.get(capture))projectCaptures.set(capture,(async()=>{
+   const {image,rig,notes,record,metadata,detection,result,savedCalculation,wasPending}=capture;
+   const calculation=wasPending?savedCalculation:await Rig.receipt(image,rig,result);
+   const p={schema:'rig-layout-project',version:3,image,rig,notes,calculation,record,metadata,detection},text=JSON.stringify(p,null,2);
+   Rig.parse(text);return text;
+  })());
+  return projectCaptures.get(capture);
  }
  async function save(){
-  const rev=revision,text=await projectText();saveBlob(text,exportName(JSON.parse(text).record.id,'project.json'),'application/json');await recover(text);
-  if(revision===rev)clean();return text;
+  const capture=captureProject(),output=ExportNames.reserve(capture.exportSnapshot,'project');
+  // Register recovery now, not after an older payload finishes serialization.
+  const recovery=recover(capture),text=await projectText(capture);saveBlob(text,output.filename,'application/json');await recovery;
+  if(revision===capture.revision&&Metadata.snapshot().id===capture.record.id)clean();return text;
  }
  function guard(){
   if(!dirty)return Promise.resolve(true);
@@ -227,19 +243,63 @@ const App = (() => {
 
  function recoveryKey(identity,id){return 'rig-recovery-v3-'+(id||identity?.sha256||'none');}
  function scheduleRecovery(){if(recoveryTimer)clearTimeout(recoveryTimer);recoveryTimer=setTimeout(()=>{recoveryTimer=null;recover();},400);}
- async function recover(text=null){
-  if(suppress||pending||!imageIdentity||Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)return;
-  const key=recoveryKey(imageIdentity,currentId),id=currentId;
-  try{const payload=text||await projectText();recoveryCache.set(key,payload);let local=true;try{localStorage.setItem(key,payload);}catch{local=false;}
-   if(bridge&&id&&!stopped){recoveryWrites=recoveryWrites.catch(()=>{}).then(()=>api('recovery',{id,project:JSON.parse(payload)}));await recoveryWrites;}
-   else if(!local)throw Error('Browser storage is unavailable');
-   $('recoveryStatus').textContent='Local recovery saved for this image';
-  }catch(e){$('recoveryStatus').textContent='Local recovery unavailable: '+e.message+'. Use Save project.';}
+ function latestRecovery(capture){return recoveryGenerations.get(capture.key)===capture.generation;}
+ function currentRecovery(capture){return imageIdentity&&capture.key===recoveryKey(imageIdentity,currentId);}
+ function pendingRecoveryKey(key){return key+'-pending-companion';}
+ function confirmBrowserRecovery(key,payload,hash){
+  try{if(localStorage.getItem(pendingRecoveryKey(key))===hash&&localStorage.getItem(key)===payload)localStorage.setItem(pendingRecoveryKey(key),'');}catch{/* Keep the marker if its acknowledgement cannot be recorded. */}
+ }
+ async function recover(capture=null){
+  if(!capture){
+   if(suppress||pending||!imageIdentity||Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)return;
+   try{capture=captureProject();}catch(e){$('recoveryStatus').textContent='Local recovery unavailable: '+e.message+'. Use Save project.';return false;}
+  }
+  if(!projectCaptures.has(capture))throw Error('Recovery requires its original captured snapshot.');
+  if(!capture.recoveryAllowed)return;
+  const {key,id,generation}=capture,previous=recoveryGenerations.get(key)||0;
+  if(generation<previous)return false;
+  if(generation===previous)return recoveryJobs.get(key);
+  recoveryGenerations.set(key,generation);
+  if(currentRecovery(capture))$('recoveryStatus').textContent='Saving local recovery for this image…';
+  const job=(async()=>{
+   let local=false;
+   try{
+    const payload=await projectText(capture),hash=id?await Rig.hash(new TextEncoder().encode(payload)):null;
+    if(!latestRecovery(capture))return false;
+    recoveryCache.set(key,payload);
+    try{
+     // Keep projects as plain JSON. Write the companion acknowledgement marker
+     // first, so a failed/interrupted companion save remains recoverable after
+     // a browser restart. A marker never authenticates a different payload.
+     if(hash)localStorage.setItem(pendingRecoveryKey(key),hash);
+     localStorage.setItem(key,payload);local=true;
+    }catch{}
+    if(bridge&&id&&!stopped){
+     // A request already in flight completes before the newer request. A stale
+     // queued request is skipped, even if its receipt completed out of order.
+     recoveryWrites=recoveryWrites.catch(()=>{}).then(()=>latestRecovery(capture)?api('recovery',{id,project:JSON.parse(payload)}):undefined);
+     await recoveryWrites;
+     if(latestRecovery(capture))confirmBrowserRecovery(key,payload,hash);
+    }else if(!local)throw Error('Browser storage is unavailable');
+    if(!latestRecovery(capture))return false;
+    if(currentRecovery(capture))$('recoveryStatus').textContent='Local recovery saved for this image';
+    return true;
+   }catch(e){if(latestRecovery(capture)&&currentRecovery(capture))$('recoveryStatus').textContent=local?'Browser recovery saved; companion recovery unavailable: '+e.message+'. It will retry when this image opens or saves.':'Local recovery unavailable: '+e.message+'. Use Save project.';return false;}
+  })();
+  recoveryJobs.set(key,job);return job;
+ }
+ async function settleRecovery(key){
+  let job;do{job=recoveryJobs.get(key);if(job)await job;}while(job!==recoveryJobs.get(key));
  }
  async function readRecovery(identity,id){
-  const key=recoveryKey(identity,id);let text=recoveryCache.get(key)||null;
-  try{text=text||localStorage.getItem(key);}catch{/* A denied browser store does not block companion recovery. */}
-  if(bridge&&id&&!stopped){try{const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project)text=JSON.stringify(saved.project);}catch(e){if(!text)throw Error('Recovery could not be checked; current work retained. Retry Refresh.');}}
+  const key=recoveryKey(identity,id);await settleRecovery(key);let text=recoveryCache.get(key)||null,browserText=null,pendingHash=null;
+  try{browserText=localStorage.getItem(key);pendingHash=localStorage.getItem(pendingRecoveryKey(key));text=text||browserText;}catch{/* A denied browser store does not block companion recovery. */}
+  const unconfirmed=browserText&&/^[a-f0-9]{64}$/.test(pendingHash||'')&&await Rig.hash(new TextEncoder().encode(browserText))===pendingHash;
+  if(bridge&&id&&!stopped){try{const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project&&!unconfirmed)text=JSON.stringify(saved.project);}catch(e){if(!text&&!recoveryCache.has(key))throw Error('Recovery could not be checked; current work retained. Retry Refresh.');}}
+  // A companion read can itself overlap a save. This session's newest captured
+  // record wins over that older response, including when browser storage failed.
+  await settleRecovery(key);text=recoveryCache.get(key)||(unconfirmed?browserText:text);
+  if(unconfirmed&&id)$('recoveryStatus').textContent='Recovered newer browser snapshot; companion recovery will retry when this image opens.';
   if(!text)return null;
   const p=Rig.parse(text);if(!p.image||p.image.sha256!==identity.sha256||p.image.width!==identity.width||p.image.height!==identity.height)throw Error('Recovery image fingerprint does not match. Current work retained.');
   return p;
@@ -262,5 +322,5 @@ const App = (() => {
   await acceptImage(img,{...meta,sourceWidth:meta.decoded_dimensions?.[0]||img.naturalWidth,sourceHeight:meta.decoded_dimensions?.[1]||img.naturalHeight});
  });
  renderSelection();
- return {projectText,recover,readRecovery,openText,manualFile,acceptImage,guard,save,decode,working,loadQueued,poll,action,ready,neighbor,installQueue,get currentId(){return currentId;},get dirty(){return dirty;},get pending(){return pending;},get identity(){return imageIdentity;}};
+ return {captureProject,projectText,recover,readRecovery,openText,manualFile,acceptImage,guard,save,decode,working,loadQueued,poll,action,ready,neighbor,installQueue,get currentId(){return currentId;},get dirty(){return dirty;},get pending(){return pending;},get identity(){return imageIdentity;}};
 })();
