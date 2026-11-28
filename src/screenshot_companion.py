@@ -25,6 +25,7 @@ MAX_HISTORY = 10000
 MAX_SETTINGS_BYTES = 1024 * 1024
 MAX_BODY = 4096
 MAX_RECOVERY_BYTES = 4 * 1024 * 1024
+MAX_RECOVERY_ORDER = 9007199254740991  # JavaScript Number.MAX_SAFE_INTEGER
 POLL_SECONDS = 1.0
 MAX_IMAGES_PER_POLL = 4
 PREFERENCE_LIMITS = {'referenceMeters': (1, 50), 'spacingMeters': (30, 300),
@@ -50,6 +51,17 @@ def validated_preferences(value):
         if type(number) not in (int, float) or not minimum <= number <= maximum or not math.isfinite(number):
             raise ImageRefusal('Invalid planner preference: ' + key)
     return value.copy()
+
+
+def recovery_order(project):
+    """Legacy snapshots have no order; new orders share JavaScript's exact range."""
+    if not isinstance(project, dict):
+        raise ImageRefusal('Invalid recovery snapshot.')
+    order = project.get('recoveryOrder', 0)
+    if (type(order) not in (int, float) or not 0 <= order <= MAX_RECOVERY_ORDER
+            or int(order) != order):
+        raise ImageRefusal('Invalid recovery snapshot order.')
+    return int(order)
 
 
 def is_link(info):
@@ -441,7 +453,23 @@ class ScreenshotQueue:
             raise ImageRefusal('Expected a planner project for local recovery.')
         if not isinstance(project.get('image'), dict) or not valid_id(project['image'].get('sha256')):
             raise ImageRefusal('Recovery requires a verified image fingerprint.')
-        self.records.write('recovery', identity, project)
+        order = recovery_order(project)
+        # HTTP requests can outlive a page or arrive from another planner tab.
+        # Compare and atomically replace under one lock, so a delayed older
+        # request can never roll the shared sidecar back after a newer write.
+        with self.lock:
+            prior = self.records.read('recovery', identity)
+            if prior is not None:
+                prior_order = recovery_order(prior)
+                if order < prior_order:
+                    raise ImageRefusal('A newer recovery snapshot is already saved. Reload this image before saving again.')
+                if order > 0 and order == prior_order:
+                    encode = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=True,
+                                                      allow_nan=False, separators=(',', ':'))
+                    if encode(prior) != encode(project):
+                        raise ImageRefusal('Conflicting recovery snapshots have the same order. Reload this image before saving again.')
+                    return  # An identical retry succeeds without another disk write.
+            self.records.write('recovery', identity, project)
 
     def recovery(self, identity):
         return {'project': self.records.read('recovery', identity)}

@@ -44,8 +44,9 @@ const Rig = (() => {
    const rig=p.rig.baseMask!==undefined?(validate(p.rig),JSON.parse(JSON.stringify(p.rig))):migrate(p.rig);rig.selected=rig.selected||'edge';
    return {schema:'rig-layout-project',version:3,image:null,rig,notes:'',calculation:null,record:Deposit.empty(),detection:Detection.defaults(),legacy:true};
   }
-  keys(p,['schema','version','image','rig','notes','calculation','record','metadata','detection']);
+  keys(p,['schema','version','image','rig','notes','calculation','record','metadata','detection','recoveryOrder']);
   if(p.schema!=='rig-layout-project'||![1,2,3].includes(p.version))throw Error('Unsupported rig project version. Current work is unchanged.');
+  if(Object.hasOwn(p,'recoveryOrder')&&(!Number.isSafeInteger(p.recoveryOrder)||p.recoveryOrder<0))throw Error('Invalid recovery snapshot order.');
   if(p.version===1){p.rig=migrate(p.rig);p.version=2;p.calculation=null;}else validate(p.rig);
   if(typeof p.notes!=='string'||p.notes.length>4000)throw Error('Invalid project notes.');
   if(p.image!==null){

@@ -49,7 +49,7 @@
 <div class="panel"><h2>3. Calculate layout</h2><label class="control">Minimum center spacing (m)<input id="spacingMeters" type="number" min="30" max="300" step="0.1" value="80"></label><details><summary>Optional conservative comparison &amp; search</summary><label class="control">Conservative boundary inset (m)<input id="marginMeters" type="number" min="0" max="50" step="0.5" value="5"></label><label><input type="checkbox" id="fine" checked> Detailed finite search (3° rotations, 4 m offsets)</label></details>
 <div class="buttons"><button id="plan" disabled>Calculate layout</button><button id="cancelRig" class="secondary" disabled>Cancel search</button></div><p id="selectedMode" class="mode">EDGE-ALLOWED — 0 m boundary inset</p><div class="headline"><strong id="primaryCount" class="uncalculated">Layout not calculated</strong><span id="primaryCaption"></span></div><p id="selectedAssumptions" class="small">Minimum center spacing: 80 m. Selected additional inset: 0 m.</p><button id="toggleMargin" class="secondary" disabled>CONSERVATIVE — optional comparison</button>
 <div class="metrics comparisons"><div><b id="edgeCount">—</b><small>Edge-allowed · 0 m</small></div><div><b id="safeCount">—</b><small>Conservative comparison</small></div></div><p class="small muted" id="searchSummary">No layout calculated.</p><div class="buttons"><button id="savePng" disabled>Export annotated deposit image</button><button id="saveCsv" class="secondary" disabled>Export candidate CSV</button><button id="saveJson" class="secondary" disabled>Export layout JSON</button><button id="printLayout" class="secondary" disabled>Print layout</button></div></div>
-<div class="note"><b>Geometric estimates, not verified deployment.</b> Counts are best-found layouts from a finite search, not maximum capacity. Mask membership, spacing and exclusions still apply at 0 m inset. Terrain and in-game placement rules need checking.</div><div class="panel"><label class="control">Analysis notes (optional)<textarea id="analysisNotes" maxlength="4000" rows="3"></textarea></label><p class="small muted">Notes are included in your project. Avoid identifying details if sharing it.</p></div></aside></main>
+<div class="note"><b>Geometric estimates, not verified deployment.</b> Counts are best-found layouts from a finite search, not maximum capacity. Mask membership, spacing and exclusions still apply at 0 m inset. Terrain and in-game placement rules need checking.</div><div class="panel"><label class="control">Analysis notes (optional)<textarea id="analysisNotes" maxlength="4000" rows="3"></textarea></label><p class="small muted">Notes are included in saved projects and exports. Avoid identifying details if sharing it.</p></div></aside></main>
 <dialog id="unsavedDialog"><h2>Save current analysis?</h2><p>Save a portable project before changing images. Completed edits also have local per-image recovery; storage availability is shown beside Save.</p><div class="buttons"><button id="saveAndContinue">Save &amp; continue</button><button id="discardAndContinue" class="secondary">Discard &amp; continue</button><button id="cancelReplace" class="secondary">Cancel</button></div></dialog>
 <dialog id="galleryDialog"><h2>Browse screenshots</h2><p id="gallerySummary"></p><ul id="galleryList"></ul><div class="buttons"><button id="galleryMore" class="secondary" hidden>Show more</button><button id="galleryManual" class="secondary">Choose file manually</button><button id="galleryClose">Close</button></div></dialog>
 <section id="printReport" hidden aria-label="Printable deposit report"></section><footer>Inspired by Fumlop/Grumlop's EDRhinoSpotter screenshot-planning precedent. No third-party code or imagery is included.</footer>
@@ -485,8 +485,9 @@ const Rig = (() => {
    const rig=p.rig.baseMask!==undefined?(validate(p.rig),JSON.parse(JSON.stringify(p.rig))):migrate(p.rig);rig.selected=rig.selected||'edge';
    return {schema:'rig-layout-project',version:3,image:null,rig,notes:'',calculation:null,record:Deposit.empty(),detection:Detection.defaults(),legacy:true};
   }
-  keys(p,['schema','version','image','rig','notes','calculation','record','metadata','detection']);
+  keys(p,['schema','version','image','rig','notes','calculation','record','metadata','detection','recoveryOrder']);
   if(p.schema!=='rig-layout-project'||![1,2,3].includes(p.version))throw Error('Unsupported rig project version. Current work is unchanged.');
+  if(Object.hasOwn(p,'recoveryOrder')&&(!Number.isSafeInteger(p.recoveryOrder)||p.recoveryOrder<0))throw Error('Invalid recovery snapshot order.');
   if(p.version===1){p.rig=migrate(p.rig);p.version=2;p.calculation=null;}else validate(p.rig);
   if(typeof p.notes!=='string'||p.notes.length>4000)throw Error('Invalid project notes.');
   if(p.image!==null){
@@ -856,7 +857,7 @@ const ExportNames = (() => {
 const App = (() => {
  let dirty=false,revision=0,suppress=false,pending=null,imageIdentity=null,currentId=null,busy=false,stopped=false;
  let bridge=null,queue=null,polling=false,lastFolder=null,preferencesLoaded=false,preferenceWrites=Promise.resolve();
- let recoveryTimer=null,recoveryWrites=Promise.resolve(),snapshotGeneration=0;
+ let recoveryTimer=null,recoveryWrites=Promise.resolve(),snapshotGeneration=0,recoveryClock=0;
  const recoveryCache=new Map(),recoveryGenerations=new Map(),recoveryJobs=new Map(),projectCaptures=new WeakMap(),capturePml=new Map();
  let sourceEpoch=0,folderEpoch=0,stateEpoch=0,userTouched=false,connected=false,currentItem=null,autoOpened=false;
  function syncPendingSettings(){
@@ -889,6 +890,7 @@ const App = (() => {
   return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{if(!img.naturalWidth||!img.naturalHeight||Math.max(img.naturalWidth,img.naturalHeight)>25000||img.naturalWidth*img.naturalHeight>130000000){reject(Error('Image dimensions exceed supported bounds.'));return;}resolve(img);};img.onerror=()=>reject(Error('Image is incomplete, corrupt or not supported by this browser.'));img.src=dataUrl;});
  }
  function freeze(value){if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;}
+ function nextRecoveryOrder(){const next=Math.max(Date.now(),recoveryClock+1);if(!Number.isSafeInteger(next))throw Error('Recovery snapshot order cannot advance safely. Current work is retained.');recoveryClock=next;return next;}
  function captureProject(){
   if(st.draft.length||Detection.hasDraft()||st.mode==='cal'&&st.cal.length!==2)throw Error('Finish or cancel the current drawing before saving. Discard and Cancel remain available.');
   syncPendingSettings();
@@ -899,7 +901,7 @@ const App = (() => {
   const metadata=Deposit.structured(record),snapshot=wasPending||!st.img?{record,metadata,image,rig,notes,detection,scenario:rig.selected,result:null,candidateCount:null,calculationState:'not-calculated',referenceM:rig.settings.referenceMeters}:{...exportSnapshot(),record,metadata,image,rig,notes,detection};
   // Capture order belongs to the payload, before any receipt or download awaits.
   // Read-only projectText calls reserve an order but do not supersede recovery.
-  const capture=freeze({image,rig,notes,record,metadata,detection,result,savedCalculation,wasPending,exportSnapshot:snapshot,key:recoveryKey(image,currentId),id:currentId,revision,generation:++snapshotGeneration,recoveryAllowed:!suppress&&!wasPending&&!!imageIdentity});
+  const capture=freeze({image,rig,notes,record,metadata,detection,result,savedCalculation,wasPending,exportSnapshot:snapshot,key:recoveryKey(image,currentId),id:currentId,revision,generation:++snapshotGeneration,recoveryOrder:nextRecoveryOrder(),recoveryAllowed:!suppress&&!wasPending&&!!imageIdentity});
   projectCaptures.set(capture,null);return capture;
  }
  async function projectText(capture=captureProject()){
@@ -935,6 +937,7 @@ const App = (() => {
   userTouched=true;sourceEpoch++;
   if(!await guard())return false;
   await recover();
+  recoveryClock=Math.max(recoveryClock,candidate.recoveryOrder||0);
   const same=candidate.image&&imageIdentity&&sameImage(candidate.image,imageIdentity);
   clean();pending=candidate;suppress=true;Rig.setSettings(candidate.rig.settings);$('analysisNotes').value=candidate.notes;Metadata.apply(candidate.record);Detection.apply(candidate.detection);suppress=false;
   if(same){await restore();return true;}
@@ -1100,10 +1103,6 @@ const App = (() => {
  function scheduleRecovery(){if(recoveryTimer)clearTimeout(recoveryTimer);recoveryTimer=setTimeout(()=>{recoveryTimer=null;recover();},400);}
  function latestRecovery(capture){return recoveryGenerations.get(capture.key)===capture.generation;}
  function currentRecovery(capture){return imageIdentity&&capture.key===recoveryKey(imageIdentity,currentId);}
- function pendingRecoveryKey(key){return key+'-pending-companion';}
- function confirmBrowserRecovery(key,payload,hash){
-  try{if(localStorage.getItem(pendingRecoveryKey(key))===hash&&localStorage.getItem(key)===payload)localStorage.setItem(pendingRecoveryKey(key),'');}catch{/* Keep the marker if its acknowledgement cannot be recorded. */}
- }
  async function recover(capture=null){
   if(!capture){
    if(suppress||pending||!imageIdentity||Detection.hasDraft()||st.draft.length||st.mode==='cal'&&st.cal.length!==2)return;
@@ -1119,22 +1118,18 @@ const App = (() => {
   const job=(async()=>{
    let local=false;
    try{
-    const payload=await projectText(capture),hash=id?await Rig.hash(new TextEncoder().encode(payload)):null;
+    const project=JSON.parse(await projectText(capture));project.recoveryOrder=capture.recoveryOrder;
+    // Persist the captured order with the payload in every recovery destination.
+    // Portable projectText/export contents deliberately keep their existing shape.
+    const payload=JSON.stringify(project,null,2);Rig.parse(payload);
     if(!latestRecovery(capture))return false;
     recoveryCache.set(key,payload);
-    try{
-     // Keep projects as plain JSON. Write the companion acknowledgement marker
-     // first, so a failed/interrupted companion save remains recoverable after
-     // a browser restart. A marker never authenticates a different payload.
-     if(hash)localStorage.setItem(pendingRecoveryKey(key),hash);
-     localStorage.setItem(key,payload);local=true;
-    }catch{}
+    try{localStorage.setItem(key,payload);local=true;}catch{}
     if(bridge&&id&&!stopped){
      // A request already in flight completes before the newer request. A stale
      // queued request is skipped, even if its receipt completed out of order.
      recoveryWrites=recoveryWrites.catch(()=>{}).then(()=>latestRecovery(capture)?api('recovery',{id,project:JSON.parse(payload)}):undefined);
      await recoveryWrites;
-     if(latestRecovery(capture))confirmBrowserRecovery(key,payload,hash);
     }else if(!local)throw Error('Browser storage is unavailable');
     if(!latestRecovery(capture))return false;
     if(currentRecovery(capture))$('recoveryStatus').textContent='Local recovery saved for this image';
@@ -1146,18 +1141,26 @@ const App = (() => {
  async function settleRecovery(key){
   let job;do{job=recoveryJobs.get(key);if(job)await job;}while(job!==recoveryJobs.get(key));
  }
+ function sameRecovery(a,b){
+  if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&sameRecovery(a[k],b[k]));
+ }
  async function readRecovery(identity,id){
-  const key=recoveryKey(identity,id);await settleRecovery(key);let text=recoveryCache.get(key)||null,browserText=null,pendingHash=null;
-  try{browserText=localStorage.getItem(key);pendingHash=localStorage.getItem(pendingRecoveryKey(key));text=text||browserText;}catch{/* A denied browser store does not block companion recovery. */}
-  const unconfirmed=browserText&&/^[a-f0-9]{64}$/.test(pendingHash||'')&&await Rig.hash(new TextEncoder().encode(browserText))===pendingHash;
-  if(bridge&&id&&!stopped){try{const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project&&!unconfirmed)text=JSON.stringify(saved.project);}catch(e){if(!text&&!recoveryCache.has(key))throw Error('Recovery could not be checked; current work retained. Retry Refresh.');}}
-  // A companion read can itself overlap a save. This session's newest captured
-  // record wins over that older response, including when browser storage failed.
-  await settleRecovery(key);text=recoveryCache.get(key)||(unconfirmed?browserText:text);
-  if(unconfirmed&&id)$('recoveryStatus').textContent='Recovered newer browser snapshot; companion recovery will retry when this image opens.';
-  if(!text)return null;
-  const p=Rig.parse(text);if(!p.image||p.image.sha256!==identity.sha256||p.image.width!==identity.width||p.image.height!==identity.height)throw Error('Recovery image fingerprint does not match. Current work retained.');
-  return p;
+  const key=recoveryKey(identity,id);await settleRecovery(key);let browserText=null,companionText=null;
+  try{browserText=localStorage.getItem(key);}catch{/* A denied browser store does not block companion recovery. */}
+  if(bridge&&id&&!stopped){try{const saved=await api('recovery?id='+encodeURIComponent(id));if(saved.project)companionText=JSON.stringify(saved.project);}catch(e){if(!browserText&&!recoveryCache.has(key))throw Error('Recovery could not be checked; current work retained. Retry Refresh.');}}
+  // A companion read can overlap a save. Compare the final cache too, and seed
+  // the next capture from every validated order, even after a clock rollback.
+  await settleRecovery(key);let chosen=null;
+  for(const text of [browserText,companionText,recoveryCache.get(key)]){
+   if(!text)continue;const p=Rig.parse(text);
+   if(!p.image||p.image.sha256!==identity.sha256||p.image.width!==identity.width||p.image.height!==identity.height)throw Error('Recovery image fingerprint does not match. Current work retained.');
+   const order=p.recoveryOrder||0;recoveryClock=Math.max(recoveryClock,order);
+   if(chosen&&order>0&&order===(chosen.recoveryOrder||0)&&!sameRecovery(p,chosen))throw Error('Recovery snapshots have the same order but different contents. Current work retained; use Save project.');
+   // Older files have no order. Preserve companion preference for legacy ties.
+   if(!chosen||order>=(chosen.recoveryOrder||0))chosen=p;
+  }
+  return chosen;
  }
  Metadata.bind(mark,value=>{if(bridge&&!stopped)preferenceWrites=preferenceWrites.then(()=>api('current-pml',{value})).catch(e=>{$('recoveryStatus').textContent='Current PML was not saved by companion: '+e.message;});});
  for(const [a,b] of [['canvasOlder','olderImage'],['canvasNewer','newerImage'],['canvasLatest','loadLatest'],['canvasRefresh','refreshSource'],['canvasSave','saveProject']])$(a).addEventListener('click',()=>$(b).click());
