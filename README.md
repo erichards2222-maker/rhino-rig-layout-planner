@@ -1,10 +1,12 @@
 # Rhino Rig Layout Planner
 
-**Community Beta / Experimental.** Plan candidate rig positions from an overhead screenshot. Runs locally; choose a screenshot folder or open an image manually. Images remain on your computer.
+**Community Beta / Experimental — v0.1.0-beta.2.** Plan candidate rig positions from an overhead screenshot. Runs locally; choose a screenshot folder or open an image manually. Images remain on your computer.
 
-**This branch is a scoped successor development candidate, with version 3 projects. Owner acceptance, merge and release are pending.** The release link below remains the earlier `v0.1.0-beta.1`; it does not contain these candidate changes.
+**[Download the Runtime ZIP](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/download/v0.1.0-beta.2/Rhino-Rig-Planner-Runtime.zip)** · [Release notes](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/tag/v0.1.0-beta.2)
 
-**Complete final Windows/Firefox testing of folder selection, editing, navigation, exports, save/reopen, print and keyboard focus remains incomplete.** Suggested positions are geometric candidates, not guaranteed deployable positions or proven maximum capacity.
+Beta.2 is published from reviewed commit [`d93976e`](https://github.com/erichards2222-maker/rhino-rig-layout-planner/commit/d93976e07db96576168cc764017813966edbecbf). It includes outline-and-fill detection with explicit preview acceptance, per-image PML and capture metadata, automatic export names, stronger recovery, and version 3 projects.
+
+The maintainer reports successful use. Automated Windows/Ubuntu source checks and Chrome workflow checks support this release; **full native Windows/Tk, Firefox, native print/PDF-dialog and ordinary capture-session qualification remains incomplete.** Suggested positions are geometric candidates, not guaranteed deployable positions or proven maximum capacity.
 
 ## See what the planner does
 
@@ -29,14 +31,22 @@ Both older example layouts used nominal **80 m** spacing, a **provisional 12.24 
 
 ## Get the player package
 
-**Players:** Open the [v0.1.0-beta.1 Community Beta release](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/tag/v0.1.0-beta.1) and download **`Rhino-Rig-Planner-Runtime.zip`** under **Assets**. This is the smaller, ready-to-run package; no build is required. **Developers:** use the release's **`Rhino-Rig-Planner-Source.zip`** or **Code → Download ZIP** for the current repository source, build tools, and tests. The release also provides `CHECKSUMS.sha256` for package verification.
+**Players:** Download **[Rhino-Rig-Planner-Runtime.zip](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/download/v0.1.0-beta.2/Rhino-Rig-Planner-Runtime.zip)** from the [v0.1.0-beta.2 Community Beta release](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/tag/v0.1.0-beta.2). This is the smaller, ready-to-run package; no build is required.
+
+**Developers:** [Rhino-Rig-Planner-Source.zip](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/download/v0.1.0-beta.2/Rhino-Rig-Planner-Source.zip) contains the exact release source, build tools, and tests. **Code → Download ZIP** provides the current repository source, which can include later changes. [CHECKSUMS.sha256](https://github.com/erichards2222-maker/rhino-rig-layout-planner/releases/download/v0.1.0-beta.2/CHECKSUMS.sha256) verifies the two release ZIPs.
 
 1. Extract the complete Runtime ZIP into a local folder. Keep the included `src` folder beside `index.html` and `Start Rig Planner.pyw`.
 2. On Windows, with **Python 3.10+ including Tk** installed, double-click **Start Rig Planner.pyw**. Choose the screenshot folder and keep the visible status window open; use **Quit** to stop the helper.
 3. If the file association is missing, open the launcher with Python's windowed interpreter. **DIAGNOSTICS_RIG_PLANNER.cmd** is the optional console troubleshooting route.
-4. Without Python/Tk, open **index.html** and select images manually. This browser-only mode does not monitor folders automatically.
+4. Without Python/Tk, open **index.html** and select images manually. This browser-only mode does not monitor folders or read journals.
 
 No account, installation script, administrator rights, Python packages or internet connection is needed to use the downloaded planner. The optional companion connects only to 127.0.0.1 on your computer. Original screenshots are read-only; there is no upload or telemetry.
+
+## Upgrading from an earlier beta
+
+Keep original screenshots and **Save project** backups, then extract beta.2 into a new folder. Reopen a project with the same screenshot; its fingerprint and dimensions must match. Version 1/2 projects migrate to version 3 without changing the original project file or inventing capture metadata. Save a new project copy after reviewing it.
+
+**Older saved masks are preserved, including a mask that contains only the thin purple outline.** To correct an affected image, choose **Detect outline and fill**, click inside the deposit, inspect the filled area, holes and obstructions, then **Accept preview** and recalculate. Existing calibration and exclusions are retained. Updating the planner alone does not rebuild saved geometry.
 
 ## Screenshot workflow
 
@@ -47,9 +57,11 @@ No account, installation script, administrator rights, Python packages or intern
 5. Finish or cancel pending previews, drawing and calibration, then choose spacing and **Calculate layout**. Calculation cannot use an old accepted mask while a replacement preview is pending. **EDGE-ALLOWED — 0 m additional boundary inset** is the new-image default. Select conservative placement explicitly to compare it. Use **Older / Newer / Latest / Refresh / Save** near the canvas; new arrivals do not replace unfinished work.
 6. **Export annotated deposit image** appends a wrapping metadata footer beneath the photograph. Standard PNG, print, CSV, layout JSON and portable projects include System, Body, PML, capture Latitude/Longitude, Amount, Density and Commodity. Structured outputs preserve capture time, record identity and provenance. Missing values stay explicit; incomplete and zero-candidate records can be saved.
 
+Export filenames automatically use the saved System, Body, PML, Commodity, planned candidate count and abbreviated capture coordinates, with a record/revision suffix to distinguish multiple saves. An uncalculated layout is labeled `PlannedRigs-NotCalculated`. Filenames and exported contents use the same saved snapshot, so later edits do not change an export already in progress.
+
 Completed edits have per-image local recovery, and **Save project** remains the portable backup. Version 1/2 projects migrate without acquiring today's PML or location; the original project stays unchanged and the screenshot fingerprint must still match. Review the recovery status, particularly when browser storage is unavailable. Journal capture coordinates are the Rhino's capture position, separate from deposit centers and candidate image-plane offsets.
 
-Thumbnail browsing and individually movable/locked candidate markers are not implemented in this candidate. Actual rig-placement outcomes remain outside the geometric planner. Native Windows/browser workflow qualification is still required.
+Thumbnail browsing and individually movable/locked candidate markers are not included in beta.2. Actual rig-placement outcomes remain outside the geometric planner. Native Windows/browser workflow qualification is still required.
 
 Keep original images and projects. Inspect visible screenshot content before sharing. Report reproducible problems with synthetic examples and no private site details.
 
@@ -77,4 +89,4 @@ Commodity names and codes follow the SMART Field Command Picker. Credit: **SMART
 
 Inspired by Fumlop/Grumlop's EDRhinoSpotter screenshot-planning precedent. No third-party code is included. The illustrative Elite Dangerous gameplay screenshots were provided by the maintainer; game art and marks remain the property of their respective rights holders. This is an unofficial community utility, with no endorsement claimed. This software is available under the [MIT License](LICENSE); retain the copyright and permission notice when distributing copies or substantial portions.
 
-See [candidate scope and qualification](CANDIDATE_NOTES.md) for the implemented successor and remaining optional features.
+See [development scope and qualification notes](CANDIDATE_NOTES.md) for the pre-release implementation history and remaining optional features. Those notes and the frozen beta.2 Source package retain development-era status text; the release status and download links above are current.
