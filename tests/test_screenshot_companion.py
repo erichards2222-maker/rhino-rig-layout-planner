@@ -48,6 +48,114 @@ class QueueTests(unittest.TestCase):
         self.queue.validated({'id': item['id'], 'ok': True, 'width': image['width'], 'height': image['height']})
         return image
 
+    @staticmethod
+    def recovery_project(pml, order=None):
+        project = {'schema': 'rig-layout-project', 'version': 3,
+                   'image': {'sha256': 'a' * 64}, 'record': {'pml': pml}}
+        if order is not None:
+            project['recoveryOrder'] = order
+        return project
+
+    def test_ordered_recovery_refuses_stale_and_conflicting_requests_after_restart(self):
+        identity = 'a' * 64
+        latest = self.recovery_project('9', 9)
+        self.queue.save_recovery(identity, latest)
+        restored = ScreenshotQueue(Settings(self.settings.path))
+        for candidate in (self.recovery_project('4', 4), self.recovery_project('4'),
+                          self.recovery_project('4', 0), self.recovery_project('4', 9)):
+            with self.subTest(candidate=candidate), self.assertRaises(ImageRefusal):
+                restored.save_recovery(identity, candidate)
+            self.assertEqual(restored.recovery(identity)['project'], latest)
+
+    def test_identical_ordered_retry_is_idempotent_and_conflicting_json_types_are_refused(self):
+        identity = 'a' * 64
+        project = self.recovery_project('9', 9)
+        project['flag'] = True
+        self.queue.save_recovery(identity, project)
+        with patch.object(self.queue.records, 'write') as write:
+            self.queue.save_recovery(identity, dict(reversed(list(project.items()))))
+        write.assert_not_called()
+        conflicting = {**project, 'flag': 1}
+        with self.assertRaises(ImageRefusal):
+            self.queue.save_recovery(identity, conflicting)
+        self.assertEqual(self.queue.recovery(identity)['project'], project)
+
+    def test_legacy_recovery_can_update_and_upgrade_to_ordered_without_changing_current_pml(self):
+        identity = 'a' * 64
+        self.queue.save_current_pml('7')
+        for project in (self.recovery_project('4'), self.recovery_project('5'),
+                        self.recovery_project('6', 0), self.recovery_project('9', 1)):
+            self.queue.save_recovery(identity, project)
+            self.assertEqual(self.queue.recovery(identity)['project'], project)
+        self.assertEqual(self.queue.state()['currentPml'], '7')
+
+    def test_invalid_recovery_orders_leave_saved_snapshot_unchanged(self):
+        identity = 'a' * 64
+        original = self.recovery_project('4', 4)
+        self.queue.save_recovery(identity, original)
+        for order in (True, False, None, '9', -1, 1.5, float('nan'), float('inf'),
+                      9007199254740992, 10 ** 1000):
+            candidate = {**self.recovery_project('9'), 'recoveryOrder': order}
+            with self.subTest(order=order), self.assertRaises(ImageRefusal):
+                self.queue.save_recovery(identity, candidate)
+            self.assertEqual(self.queue.recovery(identity)['project'], original)
+        maximum = self.recovery_project('9', 9007199254740991)
+        self.queue.save_recovery(identity, maximum)
+        self.assertEqual(self.queue.recovery(identity)['project'], maximum)
+
+    def test_companion_serializes_overlapping_recovery_compare_and_disk_replace(self):
+        identity = 'a' * 64
+        entered, release, newer_started, newer_writing = (threading.Event() for _ in range(4))
+        errors = []
+        write = self.queue.records.write
+
+        def delayed_write(category, key, project):
+            if project['recoveryOrder'] == 4:
+                entered.set()
+                if not release.wait(3):
+                    raise RuntimeError('Synthetic release was not signaled')
+            else:
+                newer_writing.set()
+            return write(category, key, project)
+
+        def save(order):
+            try:
+                if order == 9:
+                    newer_started.set()
+                self.queue.save_recovery(identity, self.recovery_project(str(order), order))
+            except Exception as error:
+                errors.append(error)
+
+        with patch.object(self.queue.records, 'write', side_effect=delayed_write):
+            older = threading.Thread(target=save, args=(4,))
+            newer = threading.Thread(target=save, args=(9,))
+            try:
+                older.start()
+                self.assertTrue(entered.wait(3))
+                newer.start()
+                self.assertTrue(newer_started.wait(3))
+                self.assertFalse(newer_writing.wait(.05))
+            finally:
+                release.set()
+                older.join(3)
+                if newer.ident is not None:
+                    newer.join(3)
+        self.assertFalse(older.is_alive())
+        self.assertFalse(newer.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.queue.recovery(identity)['project'], self.recovery_project('9', 9))
+
+    def test_failed_newer_recovery_write_retains_previous_snapshot_and_allows_retry(self):
+        identity = 'a' * 64
+        older, newer = self.recovery_project('4', 4), self.recovery_project('9', 9)
+        self.queue.save_recovery(identity, older)
+        with patch.object(self.queue.records, 'write', side_effect=PermissionError('Synthetic disk denial')):
+            with self.assertRaises(PermissionError):
+                self.queue.save_recovery(identity, newer)
+        self.assertEqual(self.queue.recovery(identity)['project'], older)
+        self.queue.save_recovery(identity, newer)
+        self.assertEqual(self.queue.recovery(identity)['project'], newer)
+
     def test_first_selection_remembered_and_change_cancellation(self):
         saved = Settings(self.settings.path)
         self.assertEqual(saved.data['folder'], str(self.folder))
@@ -582,6 +690,56 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/preferences', 'POST', {'preferences': DEFAULT_PREFERENCES},
                                       {'X-Rig-Token': 'wrong'})[0], 403)
         self.assertEqual(self.queue.settings.path.read_bytes(), before)
+
+    def test_current_pml_and_per_image_recovery_survive_companion_origin_change(self):
+        code, response = self.request('/api/current-pml', 'POST', {'value': '4'})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(response)['currentPml'], '4')
+        identity = 'a' * 64
+        project = {'schema': 'rig-layout-project', 'version': 3,
+                   'image': {'sha256': identity}, 'rig': {}, 'metadata': {'pml': '4'}}
+        self.assertEqual(self.request('/api/recovery', 'POST', {'id': identity, 'project': project})[0], 200)
+        self.assertEqual(self.request('/api/current-pml', 'POST', {'value': '7'})[0], 200)
+        code, response = self.request('/api/recovery?id=' + identity)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(response)['project'], project)
+        restored = ScreenshotQueue(Settings(self.queue.settings.path))
+        self.assertEqual(restored.state()['currentPml'], '7')
+        self.assertEqual(restored.recovery(identity)['project'], project)
+        for bad in ('../outside', 'https://example.invalid', 'A' * 64):
+            self.assertEqual(self.request('/api/recovery?id=' + bad)[0], 409)
+        self.assertEqual(self.request('/api/recovery', 'POST', {'id': identity, 'project': project},
+                                      {'X-Rig-Token': 'wrong'})[0], 403)
+        before = self.queue.settings.path.read_bytes()
+        for invalid in (4, [], {}, 'a' * 81, 'a\nb'):
+            self.assertEqual(self.request('/api/current-pml', 'POST', {'value': invalid})[0], 409)
+        self.assertEqual(self.queue.settings.path.read_bytes(), before)
+
+    def test_recovery_api_reports_order_conflicts_without_replacing_newest_record(self):
+        identity = 'a' * 64
+        newest = QueueTests.recovery_project('9', 9)
+        body = {'id': identity, 'project': newest}
+        self.assertEqual(self.request('/api/recovery', 'POST', body)[0], 200)
+        self.assertEqual(self.request('/api/recovery', 'POST', body)[0], 200)
+        for stale in (QueueTests.recovery_project('4', 4), QueueTests.recovery_project('4', 9),
+                      QueueTests.recovery_project('4')):
+            code, response = self.request('/api/recovery', 'POST', {'id': identity, 'project': stale})
+            self.assertEqual(code, 409)
+            self.assertIn('error', json.loads(response))
+            self.assertEqual(json.loads(self.request('/api/recovery?id=' + identity)[1])['project'], newest)
+
+    def test_journal_folder_picker_is_explicit_and_cancellation_preserves_source(self):
+        self.queue.journal_chooser = lambda initial: None
+        self.assertEqual(self.request('/api/change-journal-folder', 'POST')[0], 200)
+        self.assertIsNone(self.queue.journal.folder)
+        self.assertIn('canceled', self.queue.state()['journalNotice'])
+        journal = self.root / 'journals'
+        journal.mkdir()
+        self.queue.journal_chooser = lambda initial: journal
+        self.assertEqual(self.request('/api/change-journal-folder', 'POST')[0], 200)
+        self.assertEqual(self.queue.journal.folder, journal)
+        self.assertEqual(Settings(self.queue.settings.path).data['journalFolder'], str(journal))
+        self.assertEqual(list(journal.iterdir()), [])
 
     def test_no_arbitrary_file_or_remote_fetch_routes(self):
         for path in ('/api/image?id=../secret', '/api/image?path=C:/private.txt',

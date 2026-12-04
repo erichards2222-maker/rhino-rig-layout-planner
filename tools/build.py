@@ -14,7 +14,7 @@ def source(name):
 
 def pages():
     shell = source("shell.html").replace("@@PRODUCT@@", html.escape(PRODUCT_NAME))
-    scripts = ["rig", "png_export", "rig_session", "app"]
+    scripts = ["rig", "png_export", "rig_session", "detection", "deposit_metadata", "export_names", "app"]
     inline = "\n".join("<script>\n" + source(module + ".js").rstrip() + "\n</script>" for module in scripts)
     index = shell.replace("@@STYLE@@", source("toolkit.css")).replace("@@SCRIPTS@@", inline)
     template = index.replace("const EMBED_IMAGE = null;", "const EMBED_IMAGE = /*__EMBED_IMAGE__*/;")

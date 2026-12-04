@@ -43,7 +43,18 @@
     "tests/rig_harness.cjs",
     "tests/test_windowed_launcher.py",
     "tools/package.py",
-    "tests/rig_editor.test.cjs"
+    "tests/rig_editor.test.cjs",
+    "src/deposit_metadata.js",
+    "src/detection.js",
+    "src/journal_capture.py",
+    "tests/deposit_metadata.test.cjs",
+    "tests/detection.test.cjs",
+    "tests/default_detection.test.cjs",
+    "tests/test_journal_capture.py",
+    "CANDIDATE_NOTES.md",
+    "src/export_names.js",
+    "tests/recovery_order.test.cjs",
+    "tests/export_naming_review.test.cjs"
   ],
   "runtimeFiles": [
     "LICENSE",
@@ -53,6 +64,7 @@
     "index.html",
     "src/image_planner.py",
     "src/screenshot_companion.py",
-    "src/windowed_launcher.py"
+    "src/windowed_launcher.py",
+    "src/journal_capture.py"
   ]
 }
